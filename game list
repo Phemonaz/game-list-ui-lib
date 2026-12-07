@@ -1,4 +1,4 @@
-local LIB_VERSION = "2.0.0"
+local LIB_VERSION = "3.0.0"
 
 local LOG_TAG = "[Universal]"
 local ACTION_NAME = "UniversalLibrarySearchSink"
@@ -247,6 +247,7 @@ local function getCapabilities()
 		Square = false,
 		Text = false,
 		Image = false,
+		Circle = false, -- optional: enables rounded corners (falls back to square corners)
 		Font = 3,
 		FontName = "Monospace",
 		GetEnv = getEnvTable() ~= nil,
@@ -259,6 +260,7 @@ local function getCapabilities()
 		caps.Square = probeDrawing("Square")
 		caps.Text = probeDrawing("Text")
 		caps.Image = probeDrawing("Image")
+		caps.Circle = probeDrawing("Circle")
 		local okF, f = pcall(function()
 			return Drawing.Fonts.Monospace
 		end)
@@ -356,80 +358,46 @@ end
 -- 3. THEMES
 ----------------------------------------------------------------------
 
+-- Layering (back to front):  bg (window)  ->  panel (cards)  ->  panel2 (chips, rows, inputs)
+-- Legacy tokens (btnHi, btnBorder, btnBorderHi, shadow) are still accepted by SetTheme.
+local function defineTheme(t)
+	t.btnHi = t.btnHi or t.btnHover
+	t.btnBorder = t.btnBorder or t.border
+	t.btnBorderHi = t.btnBorderHi or t.muted
+	t.shadow = t.shadow or "#000000"
+	return t
+end
+
 local Themes = {
-	-- default: deep blue-black surfaces with a single soft-blue accent
-	Midnight = {
-		bg = "#0E1015",
-		panel = "#13161C",
-		panel2 = "#1A1E26",
-		border = "#262B35",
-		text = "#EDF0F5",
-		textDim = "#9AA3B2",
-		muted = "#647084",
-		hover = "#1B2029",
-		live = "#34D399",
-		warn = "#F2B84B",
-		danger = "#E5484D",
-		accent = "#7AA2FF",
-		accentHover = "#9BB8FF",
-		accentText = "#0A0E1A",
-		accentDim = "#1B2540",
-		shadow = "#000000",
-		btn = "#1A1E26",
-		btnHover = "#242A35",
-		btnHi = "#222733",
-		btnBorder = "#2C3340",
-		btnBorderHi = "#46506A",
-		btnText = "#EDF0F5",
-	},
-	Monochrome = {
-		bg = "#0B0B0B",
-		panel = "#141414",
-		panel2 = "#1C1C1C",
-		border = "#303030",
-		text = "#F5F5F5",
-		textDim = "#999999",
-		muted = "#6B6B6B",
-		hover = "#1E1E1E",
-		live = "#3DDC84",
-		warn = "#E0B341",
-		danger = "#D9534F",
-		accent = "#E8E8E8",
-		accentHover = "#FFFFFF",
-		accentText = "#0B0B0B",
-		accentDim = "#262626",
-		shadow = "#000000",
-		btn = "#1E1E1E",
-		btnHover = "#2B2B2B",
-		btnHi = "#292929",
-		btnBorder = "#363636",
-		btnBorderHi = "#555555",
-		btnText = "#FFFFFF",
-	},
-	Inverted = {
-		bg = "#F4F4F4",
-		panel = "#EAEAEA",
-		panel2 = "#E0E0E0",
-		border = "#C4C4C4",
-		text = "#0B0B0B",
-		textDim = "#555555",
-		muted = "#8A8A8A",
-		hover = "#DDDDDD",
-		live = "#1E9E55",
-		warn = "#B7791F",
-		danger = "#D13438",
-		accent = "#141414",
-		accentHover = "#333333",
-		accentText = "#FFFFFF",
-		accentDim = "#D2D2D2",
-		shadow = "#000000",
-		btn = "#D2D2D2",
-		btnHover = "#C4C4C4",
-		btnHi = "#E2E2E2",
-		btnBorder = "#B4B4B4",
-		btnBorderHi = "#8E8E8E",
-		btnText = "#0B0B0B",
-	},
+	-- default: near-black violet window, lifted cards, one vivid violet accent
+	Nebula = defineTheme({
+		bg = "#0A0A12", panel = "#12121C", panel2 = "#1B1B2A", hover = "#232336", border = "#2A2A40",
+		text = "#F2F2FA", textDim = "#A3A3BD", muted = "#6B6B88",
+		live = "#3DDC97", warn = "#FFB547", danger = "#FF5C6C",
+		accent = "#7B61FF", accentHover = "#917BFF", accentText = "#FFFFFF", accentDim = "#1E1A3D",
+		btn = "#232337", btnHover = "#2F2F4A", btnText = "#F2F2FA",
+	}),
+	Midnight = defineTheme({
+		bg = "#0C0E13", panel = "#13161C", panel2 = "#1B1F27", hover = "#222733", border = "#2A303C",
+		text = "#EDF0F5", textDim = "#9AA3B2", muted = "#647084",
+		live = "#34D399", warn = "#F2B84B", danger = "#E5484D",
+		accent = "#6C9BFF", accentHover = "#8DB2FF", accentText = "#08101F", accentDim = "#18233F",
+		btn = "#222733", btnHover = "#2D3442", btnText = "#EDF0F5",
+	}),
+	Monochrome = defineTheme({
+		bg = "#0A0A0A", panel = "#131313", panel2 = "#1C1C1C", hover = "#242424", border = "#2C2C2C",
+		text = "#F5F5F5", textDim = "#9A9A9A", muted = "#6B6B6B",
+		live = "#3DDC84", warn = "#E0B341", danger = "#D9534F",
+		accent = "#F2F2F2", accentHover = "#FFFFFF", accentText = "#0A0A0A", accentDim = "#262626",
+		btn = "#222222", btnHover = "#2E2E2E", btnText = "#FFFFFF",
+	}),
+	Inverted = defineTheme({
+		bg = "#F2F2F5", panel = "#E8E8EC", panel2 = "#DCDCE2", hover = "#D2D2DA", border = "#C4C4CC",
+		text = "#0B0B10", textDim = "#55555F", muted = "#8A8A94",
+		live = "#1E9E55", warn = "#B7791F", danger = "#D13438",
+		accent = "#111111", accentHover = "#333333", accentText = "#FFFFFF", accentDim = "#CFCFD6",
+		btn = "#CFCFD6", btnHover = "#C0C0C8", btnText = "#0B0B10",
+	}),
 }
 
 local THEME_LOOKUP = {
@@ -502,6 +470,8 @@ function Node:_flush()
 	self:_prop("Position", Vector2.new(math.floor(ox + self.lx + 0.5), math.floor(oy + self.ly + 0.5)))
 	if self.kind == "Rect" or self.kind == "Image" then
 		self:_prop("Size", Vector2.new(self.w, self.h))
+	elseif self.kind == "Circle" then
+		self:_prop("Radius", self.rad)
 	end
 	self:_prop("Visible", true)
 end
@@ -678,7 +648,6 @@ function Renderer:_register(node, group)
 	end)
 end
 
--- o.alpha: 1 = opaque (default), lower = more transparent (used for the drop shadow)
 function Renderer:Rect(o)
 	local node = setmetatable({
 		obj = Drawing.new("Square"),
@@ -696,6 +665,30 @@ function Renderer:Rect(o)
 	node:_prop("Thickness", 1)
 	node:_prop("Transparency", o.alpha or 1)
 	node:_prop("Color", self.theme[node.token])
+	node:_flush()
+	return node
+end
+
+-- Filled circle. x / y are the CENTRE.
+function Renderer:Circle(o)
+	local node = setmetatable({
+		obj = Drawing.new("Circle"),
+		kind = "Circle",
+		lx = o.x or 0,
+		ly = o.y or 0,
+		rad = o.r or 4,
+		token = o.token or "panel",
+		absolute = o.absolute,
+		z = o.z or 1,
+	}, Node)
+	self:_register(node, o.group)
+	node:_prop("Filled", true)
+	node:_prop("Thickness", 1)
+	node:_prop("Transparency", 1)
+	node:_prop("Color", self.theme[node.token])
+	pcall(function()
+		node.obj.NumSides = clamp(math.floor((o.r or 4) * 3), 16, 48)
+	end)
 	node:_flush()
 	return node
 end
@@ -751,6 +744,102 @@ function Renderer:Image(o)
 	node.shown = false
 	node:_flush()
 	return node
+end
+
+----------------------------------------------------------------------
+-- Rounded rectangle: two overlapping rectangles + four corner circles.
+-- It behaves like a single node (Move / Resize / Show / SetToken). Its parts
+-- are ordinary nodes, so groups, theming, visibility and cleanup just work.
+-- Without Drawing "Circle" support it degrades to one plain square.
+----------------------------------------------------------------------
+local RR = {}
+RR.__index = RR
+
+function RR:_layout()
+	if self.sq then
+		local s = self.sq
+		s.lx, s.ly, s.w, s.h = self.x, self.y, self.w, self.h
+		s:_flush()
+		return
+	end
+	local x, y, w, h = self.x, self.y, self.w, self.h
+	local rad = math.max(0, math.min(self.rad, math.floor(math.min(w, h) / 2)))
+	local p = self.parts
+	local function rect(node, nx, ny, nw, nh)
+		local on = nw > 0 and nh > 0
+		node.lx, node.ly, node.w, node.h = nx, ny, math.max(nw, 0), math.max(nh, 0)
+		node.need = on
+		node.shown = self.shown and on
+		node:_flush()
+	end
+	local function circ(node, ccx, ccy)
+		local on = rad > 0
+		node.lx, node.ly, node.rad = ccx, ccy, math.max(rad, 1)
+		node.need = on
+		node.shown = self.shown and on
+		node:_flush()
+	end
+	rect(p[1], x, y + rad, w, h - 2 * rad)
+	rect(p[2], x + rad, y, w - 2 * rad, h)
+	circ(p[3], x + rad, y + rad)
+	circ(p[4], x + w - rad, y + rad)
+	circ(p[5], x + rad, y + h - rad)
+	circ(p[6], x + w - rad, y + h - rad)
+end
+
+function RR:Move(x, y)
+	self.x, self.y = x, y
+	self:_layout()
+end
+
+function RR:Resize(w, h)
+	self.w, self.h = w, h
+	self:_layout()
+end
+
+function RR:Show(b)
+	if self.shown == b then
+		return
+	end
+	self.shown = b
+	if self.sq then
+		self.sq:Show(b)
+		return
+	end
+	for _, n in ipairs(self.parts) do
+		n:Show(b and n.need ~= false)
+	end
+end
+
+function RR:SetToken(tok)
+	self.token = tok
+	if self.sq then
+		self.sq:SetToken(tok)
+		return
+	end
+	for _, n in ipairs(self.parts) do
+		n:SetToken(tok)
+	end
+end
+
+function Renderer:RRect(o)
+	local h = setmetatable({
+		x = o.x or 0, y = o.y or 0, w = o.w or 0, h = o.h or 0,
+		rad = o.r or 8, shown = true, token = o.token or "panel",
+	}, RR)
+	local function rect()
+		return self:Rect({ token = h.token, group = o.group, z = o.z, absolute = o.absolute })
+	end
+	if not self.caps.Circle then
+		h.sq = rect()
+	else
+		local function circ()
+			return self:Circle({ token = h.token, group = o.group, z = o.z, absolute = o.absolute, r = 2 })
+		end
+		h.parts = { rect(), rect(), circ(), circ(), circ(), circ() }
+	end
+	h:_layout()
+	return h
 end
 
 function Renderer:SetOrigin(x, y)
@@ -814,12 +903,15 @@ end
 -- 5. UI: LAYOUT, COMPONENTS, INPUT
 ----------------------------------------------------------------------
 
--- Type scale used everywhere:  10 caption  /  11-12 body  /  13 row title  /  17 heading  /  22 hero
+-- Type scale:  10 caption  /  11-12 body  /  13 row title  /  15-17 heading  /  22 hero
+-- Layout: a borderless rounded window holding a top bar and two floating cards
+-- (left: game list, right: welcome page or game page).
 local L = {
-	W = 740, H = 480,
-	HEADER = 54, FOOTER = 28, SIDEBAR = 250, PAD = 20,
-	ROW_H = 48, LIST_ROW = 26,
-	TOAST_W = 280, TOAST_H = 52,
+	W = 760, H = 500,
+	PAD = 14, TOPBAR = 44, GAP = 12,
+	LEFT_W = 250,
+	ROW_H = 48, LIST_ROW = 28,
+	TOAST_W = 284, TOAST_H = 54,
 }
 
 local LEVEL_TOKEN = { info = "accent", ok = "live", warn = "warn", error = "danger" }
@@ -943,24 +1035,20 @@ function UI:ReHover()
 	self:SetHover(self:RegionAt(m.X, m.Y))
 end
 
--- Button component -------------------------------------------------------
--- Flat button with a 1px outline. Three looks:
---   default  dark fill, subtle outline, brighter on hover
---   primary  solid accent fill with dark text (RUN / welcome action)
+-- Button component: fully rounded pill (a square button becomes a circle) -----
+--   default  soft raised fill, brightens on hover
+--   primary  solid accent fill
 --   danger   looks like default, turns red on hover (close button)
--- Text is centred both ways from the measured font metrics.
 function UI:Button(o)
 	local r = self.r
 	local size = o.size or 11
-	local x, y, w, h, z = o.x, o.y, o.w, o.h, o.z or 6
+	local x, y, w, h, z = o.x, o.y, o.w, o.h, o.z or 8
 	local b = {
 		enabled = true, hover = false, active = false,
 		primary = o.primary == true, danger = o.danger == true,
-		maxChars = r:Capacity(w - 14, size),
+		maxChars = r:Capacity(w - 22, size),
 	}
-	b.bg = r:Rect({ x = x, y = y, w = w, h = h, token = "btn", group = o.group, z = z })
-	b.hi = r:Rect({ x = x + 1, y = y + 1, w = w - 2, h = 1, token = "btnHi", group = o.group, z = z + 1 })
-	b.border = r:Rect({ x = x, y = y, w = w, h = h, filled = false, token = "btnBorder", group = o.group, z = z + 1 })
+	b.bg = r:RRect({ x = x, y = y, w = w, h = h, r = math.floor(h / 2), token = "btn", group = o.group, z = z })
 	b.label = r:Label({
 		x = x + w / 2, y = r:CenterY(y, h, size), size = size,
 		align = "center", token = "btnText", group = o.group, z = z + 2,
@@ -986,25 +1074,15 @@ function UI:Button(o)
 		local hot = self.hover and self.enabled
 		if not self.enabled then
 			self.bg:SetToken("panel2")
-			self.hi:SetToken("panel2")
-			self.border:SetToken("border")
 			self.label:SetToken("muted")
 		elseif self.primary then
-			local tok = hot and "accentHover" or "accent"
-			self.bg:SetToken(tok)
-			self.hi:SetToken(tok)
-			self.border:SetToken(tok)
+			self.bg:SetToken(hot and "accentHover" or "accent")
 			self.label:SetToken("accentText")
 		elseif self.danger and hot then
 			self.bg:SetToken("danger")
-			self.hi:SetToken("danger")
-			self.border:SetToken("danger")
 			self.label:SetToken("btnText")
 		else
-			local active = hot or self.active
-			self.bg:SetToken(active and "btnHover" or "btn")
-			self.hi:SetToken(active and "btnHover" or "btnHi")
-			self.border:SetToken(active and "btnBorderHi" or "btnBorder")
+			self.bg:SetToken((hot or self.active) and "btnHover" or "btn")
 			self.label:SetToken("btnText")
 		end
 	end
@@ -1021,8 +1099,6 @@ function UI:Button(o)
 	end
 	function b:Show(s)
 		self.bg:Show(s)
-		self.hi:Show(s)
-		self.border:Show(s)
 		self.label:Show(s)
 		self.region.on = s
 	end
@@ -1030,16 +1106,33 @@ function UI:Button(o)
 	return b
 end
 
+-- small helper: a pill with a label, right-aligned at rightX (counts, version chip)
+function UI:PlacePill(bg, lbl, rightX, y, h, text)
+	lbl:SetText(text)
+	local w = math.floor(self.r:LabelWidth(lbl)) + 18
+	local x = rightX - w
+	bg:Resize(w, h)
+	bg:Move(x, y)
+	lbl:Move(x + 9, self.r:CenterY(y, h, lbl.size))
+	return x
+end
+
 -- Build -------------------------------------------------------------------
 function UI:Build()
 	local r, lib = self.r, self.lib
-	local W, H, HEADER, FOOTER, SB = L.W, L.H, L.HEADER, L.FOOTER, L.SIDEBAR
-	local bodyBottom = H - FOOTER
+	local W, H, PAD = L.W, L.H, L.PAD
 	local lr = r.lineRatio
-	local cx = SB + 1 + L.PAD
-	local cw = W - cx - L.PAD
+
+	local cardTop = PAD + L.TOPBAR + 8
+	local cardBottom = H - PAD
+	local cardH = cardBottom - cardTop
+	local leftX, leftW = PAD, L.LEFT_W
+	local rightX = leftX + leftW + L.GAP
+	local rightW = W - PAD - rightX
+	local cx = rightX + 22
+	local cw = rightW - 44
 	self.cx, self.cw = cx, cw
-	self.bodyBottom = bodyBottom
+	self.cardTop, self.cardBottom = cardTop, cardBottom
 
 	local gHeader, gBody = newGroup(nil), newGroup(nil)
 	local gWelcome, gGame = newGroup(gBody), newGroup(gBody)
@@ -1048,40 +1141,34 @@ function UI:Build()
 	gTip.hidden = true
 	self.groups = { header = gHeader, body = gBody, welcome = gWelcome, game = gGame, tip = gTip }
 
-	-- window frame: soft drop shadow + body + hairline border --------------
-	r:Rect({ x = -8, y = -4, w = W + 16, h = H + 16, token = "shadow", alpha = 0.10, z = 0 })
-	r:Rect({ x = -4, y = -2, w = W + 8, h = H + 8, token = "shadow", alpha = 0.16, z = 0 })
-	self.frameBg = r:Rect({ w = W, h = H, token = "bg", z = 1 })
-	self.frameBorder = r:Rect({ w = W, h = H, filled = false, token = "border", z = 12 })
+	-- window: 1px ring + rounded body (no title bar, no square edges) -----------
+	r:RRect({ x = -1, y = -1, w = W + 2, h = H + 2, r = 19, token = "border", z = 1 })
+	self.frameBg = r:RRect({ x = 0, y = 0, w = W, h = H, r = 18, token = "bg", z = 2 })
 
-	-- header ---------------------------------------------------------------
-	r:Rect({ w = W, h = HEADER, token = "panel", group = gHeader, z = 2 })
-	r:Rect({ y = HEADER - 1, w = W, h = 1, token = "border", group = gHeader, z = 3 })
-	r:Rect({ w = W, h = 2, token = "accent", group = gHeader, z = 4 })
-
-	local MARK = 30
-	local markY = math.floor((HEADER - MARK) / 2) + 1
-	r:Rect({ x = 16, y = markY, w = MARK, h = MARK, token = "accent", group = gHeader, z = 4 })
+	-- top bar -----------------------------------------------------------------
+	local midY = PAD + math.floor(L.TOPBAR / 2)
+	local MARK = 40
+	local markCX = PAD + 4 + MARK / 2
+	r:Circle({ x = markCX, y = midY, r = MARK / 2, token = "accent", group = gHeader, z = 4 })
 	self.markLbl = r:Label({
-		x = 16 + MARK / 2, y = r:CenterY(markY, MARK, 15), size = 15, align = "center",
+		x = markCX, y = r:CenterY(midY - MARK / 2, MARK, 18), size = 18, align = "center",
 		token = "accentText", group = gHeader, z = 6,
 	})
-	self.titleX = 16 + MARK + 12
-	local stackH = (14 + 10) * lr + 3
-	local stackY = math.floor(2 + (HEADER - 3 - stackH) / 2)
-	self.titleLbl = r:Label({ x = self.titleX, y = stackY, size = 14, token = "text", group = gHeader, z = 6 })
+	self.titleX = markCX + MARK / 2 + 12
+	local stackH = (15 + 10) * lr + 3
+	local stackY = math.floor(midY - stackH / 2)
+	self.titleLbl = r:Label({ x = self.titleX, y = stackY, size = 15, token = "text", group = gHeader, z = 6 })
 	self.subtitleLbl = r:Label({
-		x = self.titleX, y = math.floor(stackY + 14 * lr + 3), size = 10, token = "textDim", group = gHeader, z = 6,
+		x = self.titleX, y = math.floor(stackY + 15 * lr + 3), size = 10, token = "textDim", group = gHeader, z = 6,
 	})
 
-	local BTN = 26
-	local btnY = math.floor((HEADER - BTN) / 2) + 1
-	local closeX = W - 16 - BTN
-	local homeW = 64
+	local BTN = 30
+	local btnY = midY - BTN / 2
+	local closeX = W - PAD - BTN
+	local homeW = 72
 	local homeX = closeX - 8 - homeW
-	self.headerRight = homeX - 12 -- the version chip must end before the HOME button
-	self.verBg = r:Rect({ token = "panel2", group = gHeader, z = 4 })
-	self.verBorder = r:Rect({ filled = false, token = "border", group = gHeader, z = 5 })
+	self.headerRight = homeX - 10 -- the version chip ends before the HOME button
+	self.verBg = r:RRect({ r = 11, token = "panel", group = gHeader, z = 4 })
 	self.versionLbl = r:Label({ size = 10, token = "textDim", group = gHeader, z = 6 })
 	self.btnClose = self:Button({
 		x = closeX, y = btnY, w = BTN, h = BTN, text = "X", group = gHeader, z = 6, danger = true,
@@ -1092,62 +1179,55 @@ function UI:Build()
 		onClick = function() lib:_selectGame(nil) end, tooltip = "Back to the welcome page",
 	})
 	self.btnHome:Show(false)
-	self:AddRegion({ id = "drag", x = 0, y = 0, w = W, h = HEADER, group = gHeader, z = 1, drag = true })
+	self:AddRegion({ id = "drag", x = 0, y = 0, w = W, h = cardTop, group = gHeader, z = 1, drag = true })
 
-	-- footer / status bar ----------------------------------------------------
-	r:Rect({ y = bodyBottom, w = W, h = FOOTER, token = "panel", z = 3 })
-	r:Rect({ y = bodyBottom, w = W, h = 1, token = "border", z = 4 })
-	self.footDot = r:Rect({
-		x = 16, y = bodyBottom + math.floor((FOOTER - 6) / 2) + 1, w = 6, h = 6, token = "muted", z = 6,
-	})
-	self.footLbl = r:Label({ x = 30, y = r:CenterY(bodyBottom + 1, FOOTER - 1, 10), size = 10, token = "textDim", z = 6 })
-	self.footRight = r:Label({
-		x = W - 16, y = r:CenterY(bodyBottom + 1, FOOTER - 1, 10), size = 10, align = "right", token = "muted", z = 6,
-	})
+	-- left card: game list -------------------------------------------------------
+	r:RRect({ x = leftX, y = cardTop, w = leftW, h = cardH, r = 16, token = "panel", group = gBody, z = 3 })
+	r:Label({ x = leftX + 18, y = r:CenterY(cardTop + 14, 22, 11), size = 11, text = "GAMES", token = "text", group = gBody, z = 6 })
+	self.countBg = r:RRect({ r = 9, token = "panel2", group = gBody, z = 4 })
+	self.countLbl = r:Label({ size = 10, token = "textDim", group = gBody, z = 6 })
+	self.countRight = leftX + leftW - 16
+	self.countY = cardTop + 15
 
-	-- sidebar ----------------------------------------------------------------
-	r:Rect({ y = HEADER, w = SB, h = bodyBottom - HEADER, token = "panel", group = gBody, z = 2 })
-	r:Rect({ x = SB, y = HEADER, w = 1, h = bodyBottom - HEADER, token = "border", group = gBody, z = 3 })
-	r:Label({ x = 16, y = HEADER + 16, size = 11, text = "GAMES", token = "text", group = gBody, z = 6 })
-	self.countLbl = r:Label({
-		x = SB - 16, y = HEADER + 17, size = 10, align = "right", token = "muted", group = gBody, z = 6,
-	})
-
-	local sx, sy, sh = 12, HEADER + 40, 32
-	local sw = SB - sx * 2
-	self.searchBg = r:Rect({ x = sx, y = sy, w = sw, h = sh, token = "panel2", group = gBody, z = 3 })
-	self.searchBorder = r:Rect({ x = sx, y = sy, w = sw, h = sh, filled = false, token = "border", group = gBody, z = 4 })
-	self.searchLbl = r:Label({ x = sx + 12, y = r:CenterY(sy, sh, 12), size = 12, token = "muted", group = gBody, z = 6 })
-	self.searchChars = r:Capacity(sw - 24, 12)
+	local sx, sy, sh = leftX + 12, cardTop + 44, 34
+	local sw = leftW - 24
+	self.searchRing = r:RRect({ x = sx, y = sy, w = sw, h = sh, r = 17, token = "border", group = gBody, z = 4 })
+	r:RRect({ x = sx + 1, y = sy + 1, w = sw - 2, h = sh - 2, r = 16, token = "panel2", group = gBody, z = 5 })
+	self.searchLbl = r:Label({ x = sx + 16, y = r:CenterY(sy, sh, 12), size = 12, token = "muted", group = gBody, z = 7 })
+	self.searchChars = r:Capacity(sw - 32, 12)
 	self:AddRegion({ id = "search", x = sx, y = sy, w = sw, h = sh, group = gBody, z = 3, tooltip = "Click to type; Esc clears" })
 
-	local listY = HEADER + 84
+	local STATUS_H = 36
+	local listY = cardTop + 90
+	local listBottom = cardBottom - STATUS_H - 4
 	local ROW = L.ROW_H
-	local slotCount = math.max(1, math.floor((bodyBottom - 8 - listY) / ROW))
+	local slotCount = math.max(1, math.floor((listBottom - listY) / ROW))
 	self.listY, self.listH = listY, slotCount * ROW
-	local rowX = 10
-	local rowW = SB - rowX - 14
-	local textX = 64
-	local textPx = (rowX + rowW) - textX - 8
-	self.rowTitleChars, self.rowDescChars = r:Capacity(textPx, 13), r:Capacity(textPx, 10)
+	local rowX = leftX + 10
+	local rowW = leftW - 10 - 14
 	local rowBoxH = ROW - 4
-	local ICON_S = 32
+	local ICON_S = 34
+	local textX = rowX + 8 + ICON_S + 10
+	local textPx = (rowX + rowW) - textX - 22
+	self.rowTitleChars, self.rowDescChars = r:Capacity(textPx, 13), r:Capacity(textPx, 10)
 	for i = 1, slotCount do
 		local y = listY + (i - 1) * ROW
 		local iy = y + math.floor((rowBoxH - ICON_S) / 2)
-		local slot = { hover = false }
-		slot.bg = r:Rect({ x = rowX, y = y, w = rowW, h = rowBoxH, token = "panel", group = gBody, z = 3 })
-		slot.bar = r:Rect({ x = rowX, y = y, w = 3, h = rowBoxH, token = "panel", group = gBody, z = 5 })
-		slot.tile = r:Rect({ x = 20, y = iy, w = ICON_S, h = ICON_S, token = "panel2", group = gBody, z = 4 })
-		slot.img = r:Image({ x = 21, y = iy + 1, w = ICON_S - 2, h = ICON_S - 2, group = gBody, z = 5 })
-		slot.box = r:Rect({ x = 20, y = iy, w = ICON_S, h = ICON_S, filled = false, token = "border", group = gBody, z = 6 })
+		local slot = { hover = false, on = false }
+		slot.bg = r:RRect({ x = rowX, y = y, w = rowW, h = rowBoxH, r = 13, token = "panel", group = gBody, z = 4 })
+		slot.tile = r:RRect({ x = rowX + 8, y = iy, w = ICON_S, h = ICON_S, r = 10, token = "panel2", group = gBody, z = 5 })
+		slot.img = r:Image({ x = rowX + 8 + 3, y = iy + 3, w = ICON_S - 6, h = ICON_S - 6, group = gBody, z = 6 })
 		slot.initial = r:Label({
-			x = 20 + ICON_S / 2, y = r:CenterY(iy, ICON_S, 14), size = 14, align = "center",
-			token = "textDim", group = gBody, z = 7,
+			x = rowX + 8 + ICON_S / 2, y = r:CenterY(iy, ICON_S, 14), size = 14, align = "center",
+			token = "textDim", group = gBody, z = 8,
 		})
-		slot.title = r:Label({ x = textX, y = y + 7, size = 13, token = "text", group = gBody, z = 7 })
-		slot.desc = r:Label({ x = textX, y = y + 7 + math.ceil(13 * lr) + 2, size = 10, token = "muted", group = gBody, z = 7 })
-		slot.nodes = { slot.bg, slot.bar, slot.tile, slot.img, slot.box, slot.initial, slot.title, slot.desc }
+		local titleH = math.ceil(13 * lr)
+		local descH = math.ceil(10 * lr)
+		local ty = y + math.floor((rowBoxH - (titleH + 2 + descH)) / 2)
+		slot.title = r:Label({ x = textX, y = ty, size = 13, token = "text", group = gBody, z = 8 })
+		slot.desc = r:Label({ x = textX, y = ty + titleH + 2, size = 10, token = "muted", group = gBody, z = 8 })
+		slot.dot = r:Circle({ x = rowX + rowW - 16, y = y + rowBoxH / 2, r = 4, token = "live", group = gBody, z = 7 })
+		slot.nodes = { slot.bg, slot.tile, slot.img, slot.initial, slot.title, slot.desc }
 		slot.region = self:AddRegion({
 			x = rowX, y = y, w = rowW, h = rowBoxH, group = gBody, z = 4, on = false,
 			onClick = function()
@@ -1173,25 +1253,41 @@ function UI:Build()
 		})
 		self.slots[i] = slot
 	end
-	self.listTrack = r:Rect({ x = SB - 8, y = listY, w = 3, h = self.listH - 4, token = "panel2", group = gBody, z = 3 })
-	self.listThumb = r:Rect({ x = SB - 8, y = listY, w = 3, h = 20, token = "btnBorderHi", group = gBody, z = 4 })
-	self.listEmpty = r:Label({ x = SB / 2, y = listY + 20, size = 11, align = "center", token = "muted", group = gBody, z = 6 })
+	self.listTrack = r:Rect({ x = leftX + leftW - 9, y = listY, w = 3, h = self.listH - 4, token = "panel2", group = gBody, z = 4 })
+	self.listThumb = r:Rect({ x = leftX + leftW - 9, y = listY, w = 3, h = 20, token = "muted", group = gBody, z = 5 })
+	self.listEmpty = r:Label({ x = leftX + leftW / 2, y = listY + 24, size = 11, align = "center", token = "muted", group = gBody, z = 6 })
 	self:AddRegion({
-		x = 0, y = listY, w = SB, h = self.listH, group = gBody, z = 2,
+		x = leftX, y = listY, w = leftW, h = self.listH, group = gBody, z = 2,
 		onScroll = function(d)
 			self.listOffset = self.listOffset + d
 			self:RefreshList()
 		end,
 	})
 
-	-- welcome view (centred horizontally; the whole block is centred vertically) --
+	-- status line at the bottom of the left card
+	local statusTop = cardBottom - STATUS_H
+	r:Rect({ x = leftX + 16, y = statusTop, w = leftW - 32, h = 1, token = "border", group = gBody, z = 4 })
+	self.footDot = r:Circle({ x = leftX + 20, y = statusTop + 1 + (STATUS_H - 1) / 2, r = 3, token = "muted", group = gBody, z = 6 })
+	self.footLbl = r:Label({
+		x = leftX + 32, y = r:CenterY(statusTop + 1, STATUS_H - 1, 10), size = 10, token = "textDim", group = gBody, z = 6,
+	})
+	self.footPx = leftW - 32 - 16
+
+	-- right card -----------------------------------------------------------------
+	r:RRect({ x = rightX, y = cardTop, w = rightW, h = cardH, r = 16, token = "panel", group = gBody, z = 3 })
+	self.hintLbl = r:Label({
+		x = cx + cw, y = r:CenterY(cardBottom - 30, 22, 10), size = 10, align = "right", token = "muted", group = gBody, z = 6,
+	})
+	local contentBottom = cardBottom - 30
+
+	-- welcome view: block centred in the card ------------------------------------
 	local mid = math.floor(cx + cw / 2)
-	local LOGO, SUB_LH, CARD_H, BTN_H = 52, 18, 72, 34
+	local LOGO, SUB_LH, CARD_H, BTN_H = 60, 18, 64, 38
 	local TITLE_H = math.ceil(22 * lr)
 	local blockH = LOGO + 16 + TITLE_H + 8 + SUB_LH * 2 + 26 + CARD_H + 26 + BTN_H
-	local areaH = bodyBottom - HEADER
-	local wy = HEADER + math.max(10, math.floor((areaH - blockH) / 2))
-	r:Rect({ x = mid - LOGO / 2, y = wy, w = LOGO, h = LOGO, token = "accent", group = gWelcome, z = 4 })
+	local areaH = contentBottom - cardTop
+	local wy = cardTop + math.max(10, math.floor((areaH - blockH) / 2))
+	r:Circle({ x = mid, y = wy + LOGO / 2, r = LOGO / 2, token = "accent", group = gWelcome, z = 4 })
 	self.welcomeMark = r:Label({
 		x = mid, y = r:CenterY(wy, LOGO, 26), size = 26, align = "center", token = "accentText", group = gWelcome, z = 6,
 	})
@@ -1208,52 +1304,52 @@ function UI:Build()
 	local cardW = math.floor((cw - gap * 2) / 3)
 	local cardsX = cx + math.floor((cw - (cardW * 3 + gap * 2)) / 2)
 	local cardY = titleY + TITLE_H + 8 + SUB_LH * 2 + 26
-	self.cardChars = r:Capacity(cardW - 20, 16)
+	self.cardChars = r:Capacity(cardW - 24, 16)
+	local statH = math.ceil(10 * lr) + 4 + math.ceil(16 * lr)
+	local statY = cardY + math.floor((CARD_H - statH) / 2)
 	for i = 1, 3 do
 		local x = cardsX + (i - 1) * (cardW + gap)
 		local cmid = x + math.floor(cardW / 2)
 		local card = {}
-		card.bg = r:Rect({ x = x, y = cardY, w = cardW, h = CARD_H, token = "panel", group = gWelcome, z = 3 })
-		card.border = r:Rect({ x = x, y = cardY, w = cardW, h = CARD_H, filled = false, token = "border", group = gWelcome, z = 4 })
-		card.bar = r:Rect({ x = x + 1, y = cardY + 1, w = cardW - 2, h = 2, token = "accent", group = gWelcome, z = 5 })
-		card.label = r:Label({ x = cmid, y = cardY + 15, size = 10, align = "center", token = "textDim", group = gWelcome, z = 6 })
-		card.value = r:Label({ x = cmid, y = cardY + 36, size = 16, align = "center", token = "text", group = gWelcome, z = 6 })
+		card.bg = r:RRect({ x = x, y = cardY, w = cardW, h = CARD_H, r = 14, token = "panel2", group = gWelcome, z = 4 })
+		card.label = r:Label({ x = cmid, y = statY, size = 10, align = "center", token = "textDim", group = gWelcome, z = 6 })
+		card.value = r:Label({ x = cmid, y = statY + math.ceil(10 * lr) + 4, size = 16, align = "center", token = "text", group = gWelcome, z = 6 })
 		self.cards[i] = card
 	end
-	local wbW = 200
+	local wbW = 210
 	self.welcomeBtn = self:Button({
 		x = cx + math.floor((cw - wbW) / 2), y = cardY + CARD_H + 26, w = wbW, h = BTN_H, text = "", size = 12,
-		primary = true, group = gWelcome, z = 7,
+		primary = true, group = gWelcome, z = 8,
 		onClick = function() lib:_welcomeAction() end,
 	})
 
-	-- game view ------------------------------------------------------------------
-	local top = HEADER + 16
+	-- game view ----------------------------------------------------------------------
+	local top = cardTop + 20
 	self.gameTop = top
-	local BANNER_H, ICON, runW, runH = 80, 56, 100, 36
-	self.bannerH, self.iconSize = BANNER_H, ICON
-	r:Rect({ x = cx, y = top, w = cw, h = BANNER_H, token = "panel", group = gGame, z = 3 })
-	r:Rect({ x = cx, y = top, w = cw, h = BANNER_H, filled = false, token = "border", group = gGame, z = 4 })
-	r:Rect({ x = cx, y = top, w = 3, h = BANNER_H, token = "accent", group = gGame, z = 5 })
-	local iconX, iconY = cx + 16, top + math.floor((BANNER_H - ICON) / 2)
-	r:Rect({ x = iconX, y = iconY, w = ICON, h = ICON, token = "panel2", group = gGame, z = 4 })
-	self.gameImg = r:Image({ x = iconX + 1, y = iconY + 1, w = ICON - 2, h = ICON - 2, group = gGame, z = 5 })
-	r:Rect({ x = iconX, y = iconY, w = ICON, h = ICON, filled = false, token = "border", group = gGame, z = 6 })
+	local BANNER_H, ICON, runW, runH = 82, 58, 96, 36
+	self.bannerH = BANNER_H
+	r:RRect({ x = cx, y = top, w = cw, h = BANNER_H, r = 16, token = "accentDim", group = gGame, z = 4 })
+	local iconX, iconY = cx + 14, top + math.floor((BANNER_H - ICON) / 2)
+	self.gameTile = r:RRect({ x = iconX, y = iconY, w = ICON, h = ICON, r = 14, token = "bg", group = gGame, z = 5 })
+	self.gameImg = r:Image({ x = iconX + 4, y = iconY + 4, w = ICON - 8, h = ICON - 8, group = gGame, z = 6 })
 	self.gameInitial = r:Label({
 		x = iconX + ICON / 2, y = r:CenterY(iconY, ICON, 22), size = 22, align = "center",
-		token = "text", group = gGame, z = 7,
+		token = "text", group = gGame, z = 8,
 	})
 	local gtX = iconX + ICON + 16
-	local titlePx = (cx + cw - 16 - runW - 16) - gtX
+	local titlePx = (cx + cw - 14 - runW - 16) - gtX
 	self.gameTextX, self.gameTitlePx = gtX, titlePx
-	self.gameTitle = r:Label({ x = gtX, y = top + 20, size = 17, token = "text", group = gGame, z = 7 })
-	self.gameInfo = r:Label({ x = gtX, y = top + 48, size = 10, token = "textDim", group = gGame, z = 7 })
+	local t17, t10 = math.ceil(17 * lr), math.ceil(10 * lr)
+	self.gameStackY = top + math.floor((BANNER_H - (t17 + 5 + t10)) / 2)
+	self.gameInfoY = self.gameStackY + t17 + 5
+	self.gameTitle = r:Label({ x = gtX, y = self.gameStackY, size = 17, token = "text", group = gGame, z = 8 })
+	self.gameInfo = r:Label({ x = gtX, y = self.gameInfoY, size = 10, token = "textDim", group = gGame, z = 8 })
 	self.liveW = r:TextWidth("CURRENT GAME", 10)
-	self.gameLiveDot = r:Rect({ x = gtX, y = top + 51, w = 6, h = 6, token = "live", group = gGame, z = 7 })
-	self.gameLiveLbl = r:Label({ x = gtX + 14, y = top + 48, size = 10, text = "CURRENT GAME", token = "live", group = gGame, z = 7 })
+	self.gameLiveDot = r:Circle({ x = gtX + 3, y = self.gameInfoY + t10 / 2, r = 3, token = "live", group = gGame, z = 8 })
+	self.gameLiveLbl = r:Label({ x = gtX + 14, y = self.gameInfoY, size = 10, text = "CURRENT GAME", token = "live", group = gGame, z = 8 })
 	self.runBtn = self:Button({
-		x = cx + cw - 16 - runW, y = top + math.floor((BANNER_H - runH) / 2), w = runW, h = runH, text = "RUN", size = 12,
-		primary = true, group = gGame, z = 8,
+		x = cx + cw - 14 - runW, y = top + math.floor((BANNER_H - runH) / 2), w = runW, h = runH, text = "RUN", size = 12,
+		primary = true, group = gGame, z = 9,
 		onClick = function()
 			local g = lib._games[lib._selectedId]
 			if g then
@@ -1269,60 +1365,63 @@ function UI:Build()
 		end,
 	})
 
-	local aboutY = top + BANNER_H + 18
-	r:Label({ x = cx, y = aboutY, size = 10, text = "ABOUT", token = "muted", group = gGame, z = 6 })
-	self.descChars = r:Capacity(cw - 4, 12)
-	local DESC_LH = 17
+	local aboutY = top + BANNER_H + 16
+	r:Label({ x = cx + 2, y = aboutY, size = 10, text = "ABOUT", token = "muted", group = gGame, z = 6 })
+	self.descChars = r:Capacity(cw - 8, 12)
+	local DESC_LH = 16
 	for i = 1, 3 do
 		self.descLines[i] = r:Label({
-			x = cx, y = aboutY + 18 + (i - 1) * DESC_LH, size = 12, token = "textDim", group = gGame, z = 6,
+			x = cx + 2, y = aboutY + 18 + (i - 1) * DESC_LH, size = 12, token = "textDim", group = gGame, z = 6,
 		})
 	end
-	local featHeadY = aboutY + 18 + DESC_LH * 3 + 16
-	r:Label({ x = cx, y = featHeadY, size = 10, text = "FEATURES", token = "muted", group = gGame, z = 6 })
-	self.featCountLbl = r:Label({ x = cx + cw, y = featHeadY, size = 10, align = "right", token = "textDim", group = gGame, z = 6 })
-	r:Rect({ x = cx, y = featHeadY + 18, w = cw, h = 1, token = "border", group = gGame, z = 3 })
+	local featHeadY = aboutY + 18 + DESC_LH * 3 + 14
+	r:Label({ x = cx + 2, y = r:CenterY(featHeadY, 18, 10), size = 10, text = "FEATURES", token = "muted", group = gGame, z = 6 })
+	self.featCountBg = r:RRect({ r = 9, token = "panel2", group = gGame, z = 4 })
+	self.featCountLbl = r:Label({ size = 10, token = "textDim", group = gGame, z = 6 })
+	self.featCountRight, self.featCountY = cx + cw, featHeadY
 
-	-- feature list: read-only rows (no hover / click); the mouse wheel scrolls it
-	local listTop = featHeadY + 28
-	local rows = math.max(1, math.floor((bodyBottom - 12 - listTop) / L.LIST_ROW))
+	-- feature list: read-only rounded rows (no hover / click); the mouse wheel scrolls it
+	local listTop = featHeadY + 26
+	local LR = L.LIST_ROW
+	local rows = math.max(1, math.floor((contentBottom - listTop) / LR))
 	self.featListTop = listTop
-	self.featListH = rows * L.LIST_ROW
-	self.featChars = r:Capacity(cw - 26 - 12, 12)
-	local rowH = L.LIST_ROW - 2
+	self.featListH = rows * LR
+	self.featChars = r:Capacity(cw - 28 - 14, 12)
+	local rowH = LR - 4
 	for i = 1, rows do
-		local y = listTop + (i - 1) * L.LIST_ROW
+		local y = listTop + (i - 1) * LR
 		self.featSlots[i] = {
-			bg = r:Rect({ x = cx, y = y, w = cw, h = rowH, token = "panel", group = gGame, z = 3 }),
-			dot = r:Rect({ x = cx + 12, y = y + math.floor(rowH / 2) - 2, w = 4, h = 4, token = "accent", group = gGame, z = 5 }),
-			label = r:Label({ x = cx + 26, y = r:CenterY(y, rowH, 12), size = 12, token = "text", group = gGame, z = 6 }),
+			bg = r:RRect({ x = cx, y = y, w = cw, h = rowH, r = 10, token = "panel2", group = gGame, z = 4 }),
+			dot = r:Circle({ x = cx + 14, y = y + rowH / 2, r = 3, token = "accent", group = gGame, z = 6 }),
+			label = r:Label({ x = cx + 28, y = r:CenterY(y, rowH, 12), size = 12, token = "text", group = gGame, z = 8 }),
 		}
 	end
-	self.featTrack = r:Rect({ x = W - 11, y = listTop, w = 3, h = self.featListH - 2, token = "panel2", group = gGame, z = 3 })
-	self.featThumb = r:Rect({ x = W - 11, y = listTop, w = 3, h = 20, token = "btnBorderHi", group = gGame, z = 4 })
-	self.featEmpty = r:Label({ x = cx + 12, y = r:CenterY(listTop, rowH, 12), size = 12, token = "muted", group = gGame, z = 6 })
+	self.featTrack = r:Rect({ x = cx + cw + 9, y = listTop, w = 3, h = self.featListH - 4, token = "panel2", group = gGame, z = 4 })
+	self.featThumb = r:Rect({ x = cx + cw + 9, y = listTop, w = 3, h = 20, token = "muted", group = gGame, z = 5 })
+	self.featEmpty = r:Label({ x = cx + 14, y = r:CenterY(listTop, rowH, 12), size = 12, token = "muted", group = gGame, z = 6 })
 	self:AddRegion({
-		x = cx, y = listTop, w = cw, h = self.featListH, group = gGame, z = 2,
+		x = cx, y = listTop, w = cw + 12, h = self.featListH, group = gGame, z = 2,
 		onScroll = function(d)
 			self.featOffset = self.featOffset + d
 			self:RefreshFeatures()
 		end,
 	})
 
-	-- toasts: bottom-right of the body, coloured side bar shows the level -----------------
-	self.toastTitleChars = r:Capacity(L.TOAST_W - 30, 12)
-	self.toastMsgChars = r:Capacity(L.TOAST_W - 30, 10)
+	-- toasts: rounded cards whose outline colour shows the level -----------------------
+	self.toastTitleChars = r:Capacity(L.TOAST_W - 36, 12)
+	self.toastMsgChars = r:Capacity(L.TOAST_W - 36, 10)
+	local t12, tm10 = math.ceil(12 * lr), math.ceil(10 * lr)
 	for i = 1, 3 do
 		local grp = newGroup(nil)
 		grp.hidden = true
-		local x = W - 16 - L.TOAST_W
-		local y = HEADER + 12 + (i - 1) * (L.TOAST_H + 8)
+		local x = W - PAD - 12 - L.TOAST_W
+		local y = cardTop + 12 + (i - 1) * (L.TOAST_H + 8)
 		local slot = { group = grp, token = 0, active = false }
-		slot.bg = r:Rect({ x = x, y = y, w = L.TOAST_W, h = L.TOAST_H, token = "panel2", group = grp, z = 20 })
-		slot.border = r:Rect({ x = x, y = y, w = L.TOAST_W, h = L.TOAST_H, filled = false, token = "btnBorderHi", group = grp, z = 21 })
-		slot.bar = r:Rect({ x = x, y = y, w = 3, h = L.TOAST_H, token = "accent", group = grp, z = 22 })
-		slot.title = r:Label({ x = x + 16, y = y + 10, size = 12, token = "text", group = grp, z = 23 })
-		slot.msg = r:Label({ x = x + 16, y = y + 10 + math.ceil(12 * lr) + 3, size = 10, token = "textDim", group = grp, z = 23 })
+		slot.ring = r:RRect({ x = x, y = y, w = L.TOAST_W, h = L.TOAST_H, r = 14, token = "accent", group = grp, z = 20 })
+		slot.bg = r:RRect({ x = x + 1, y = y + 1, w = L.TOAST_W - 2, h = L.TOAST_H - 2, r = 13, token = "panel2", group = grp, z = 21 })
+		local ty = y + math.floor((L.TOAST_H - (t12 + 3 + tm10)) / 2)
+		slot.title = r:Label({ x = x + 18, y = ty, size = 12, token = "text", group = grp, z = 23 })
+		slot.msg = r:Label({ x = x + 18, y = ty + t12 + 3, size = 10, token = "textDim", group = grp, z = 23 })
 		slot.region = self:AddRegion({
 			x = x, y = y, w = L.TOAST_W, h = L.TOAST_H, group = grp, z = 20,
 			onClick = function() self:DismissToast(slot) end,
@@ -1331,9 +1430,9 @@ function UI:Build()
 	end
 
 	-- tooltip (absolute screen coordinates) ------------------------------------------------
-	self.tipBg = r:Rect({ w = 10, h = 24, token = "panel2", absolute = true, group = gTip, z = 40 })
-	self.tipBorder = r:Rect({ w = 10, h = 24, filled = false, token = "btnBorderHi", absolute = true, group = gTip, z = 41 })
-	self.tipLbl = r:Label({ size = 11, token = "text", absolute = true, group = gTip, z = 42 })
+	self.tipRing = r:RRect({ w = 10, h = 26, r = 9, token = "border", absolute = true, group = gTip, z = 40 })
+	self.tipBg = r:RRect({ w = 8, h = 24, r = 8, token = "panel2", absolute = true, group = gTip, z = 41 })
+	self.tipLbl = r:Label({ size = 11, token = "text", absolute = true, group = gTip, z = 43 })
 end
 
 -- Input -------------------------------------------------------------------
@@ -1588,17 +1687,17 @@ function UI:ShowTooltip(text)
 	local r = self.r
 	local m = UserInputService:GetMouseLocation()
 	local vp = viewportSize()
-	text = fit(text, r:Capacity(math.max(40, vp.X - 56), 11)) -- never wider than the screen
-	local w = math.floor(r:TextWidth(text, 11)) + 20
-	local h = 24
+	text = fit(text, r:Capacity(math.max(40, vp.X - 64), 11)) -- never wider than the screen
+	local w = math.floor(r:TextWidth(text, 11)) + 24
+	local h = 26
 	local x = clamp(m.X + 14, 0, math.max(0, vp.X - w))
 	local y = clamp(m.Y + 20, 0, math.max(0, vp.Y - h))
-	self.tipBg:Resize(w, h)
-	self.tipBorder:Resize(w, h)
-	self.tipBg:Move(x, y)
-	self.tipBorder:Move(x, y)
+	self.tipRing:Resize(w, h)
+	self.tipRing:Move(x, y)
+	self.tipBg:Resize(w - 2, h - 2)
+	self.tipBg:Move(x + 1, y + 1)
 	self.tipLbl:SetText(text)
-	self.tipLbl:Move(x + 10, r:CenterY(y, h, 11))
+	self.tipLbl:Move(x + 12, r:CenterY(y, h, 11))
 	r:SetGroupHidden(self.groups.tip, false)
 end
 
@@ -1619,7 +1718,7 @@ function UI:ShowToast(slot, item)
 	slot.active = true
 	slot.token = slot.token + 1
 	local token = slot.token
-	slot.bar:SetToken(item.token or "accent")
+	slot.ring:SetToken(item.token or "accent")
 	slot.title:SetText(fit(item.title, self.toastTitleChars))
 	slot.msg:SetText(fit(item.message, self.toastMsgChars))
 	self.r:SetGroupHidden(slot.group, false)
@@ -1646,19 +1745,12 @@ function UI:RefreshHeader()
 	local lib, r = self.lib, self.r
 	self.markLbl:SetText((lib._title:match("%w") or "U"):upper())
 
-	-- version chip sits at the right end of the header (left of the HOME button);
-	-- title and subtitle are cut to the space left of it using the real text width
-	self.versionLbl:SetText(fit("v" .. cleanVersion(lib._version), 12))
-	local chipW = math.floor(r:LabelWidth(self.versionLbl)) + 18
-	local chipH = 20
-	local chipX = self.headerRight - chipW
-	local chipY = math.floor((L.HEADER - chipH) / 2) + 1
-	self.verBg:Resize(chipW, chipH)
-	self.verBorder:Resize(chipW, chipH)
-	self.verBg:Move(chipX, chipY)
-	self.verBorder:Move(chipX, chipY)
-	self.versionLbl:Move(chipX + 9, r:CenterY(chipY, chipH, 10))
-
+	-- version chip sits at the right end of the top bar (left of HOME); the title and
+	-- subtitle are cut to the space left of it using the real measured text width
+	local chipH = 22
+	local chipY = L.PAD + math.floor(L.TOPBAR / 2) - chipH / 2
+	local chipX = self:PlacePill(self.verBg, self.versionLbl, self.headerRight, chipY, chipH,
+		fit("v" .. cleanVersion(lib._version), 12))
 	local maxPx = chipX - self.titleX - 16
 	r:FitLabel(self.titleLbl, lib._title, maxPx)
 	r:FitLabel(self.subtitleLbl, lib._subtitle, maxPx)
@@ -1667,11 +1759,10 @@ end
 function UI:RefreshFooter()
 	local lib, r = self.lib, self.r
 	local m = lib._matchedId and lib._games[lib._matchedId]
-	self.footRight:SetText(fit("[" .. lib._toggleKey.Name .. "] toggle UI", 40))
-	local rw = r:LabelWidth(self.footRight)
-	local maxPx = L.W - 16 - rw - 24 - 30
 	self.footDot:SetToken(m and "live" or "muted")
-	r:FitLabel(self.footLbl, m and ("Detected: " .. m.Title) or "No supported game detected", maxPx)
+	r:FitLabel(self.footLbl, m and ("Detected: " .. m.Title) or "No supported game detected", self.footPx)
+	r:FitLabel(self.hintLbl, "[" .. lib._toggleKey.Name .. "] show / hide", 200)
+	self.hintLbl:Move(self.cx + self.cw, self.hintLbl.ly)
 end
 
 function UI:RefreshSearch()
@@ -1684,10 +1775,11 @@ function UI:RefreshSearch()
 		self.searchLbl:SetText(tail(q, self.searchChars - (self.focused and 1 or 0)) .. (self.focused and "|" or ""))
 		self.searchLbl:SetToken("text")
 	end
-	self.searchBorder:SetToken(self.focused and "accent" or "border")
+	self.searchRing:SetToken(self.focused and "accent" or "border")
 end
 
 function UI:SetSlotShown(slot, b)
+	slot.on = b
 	for _, n in ipairs(slot.nodes) do
 		n:Show(b)
 	end
@@ -1698,18 +1790,19 @@ function UI:RefreshSlotVisual(slot)
 	local lib = self.lib
 	local g = slot.id and lib._games[slot.id]
 	if not g then
+		slot.dot:Show(false)
 		return
 	end
 	local selected = lib._selectedId == g.Id
 	local live = lib._matchedId == g.Id
 	local hover = slot.hover
-	local bgTok = selected and "accentDim" or (hover and "hover" or "panel")
-	slot.bg:SetToken(bgTok)
-	slot.bar:SetToken(selected and "accent" or (live and "live" or bgTok))
-	slot.box:SetToken(selected and "accent" or "border")
+	-- selected rows are filled with the accent colour; hover just lifts the row
+	slot.bg:SetToken(selected and "accent" or (hover and "hover" or "panel"))
+	slot.tile:SetToken(selected and "accentDim" or "panel2")
 	slot.initial:SetToken(selected and "text" or "textDim")
-	slot.title:SetToken((selected or hover) and "text" or "textDim")
-	slot.desc:SetToken(live and "live" or "muted")
+	slot.title:SetToken(selected and "accentText" or ((hover) and "text" or "textDim"))
+	slot.desc:SetToken(selected and "accentText" or (live and "live" or "muted"))
+	slot.dot:Show(slot.on and live)
 end
 
 local function updateScrollbar(track, thumb, top, height, offset, total, visible)
@@ -1748,9 +1841,11 @@ function UI:RefreshList()
 			slot.id = nil
 			slot.hover = false
 			self:SetSlotShown(slot, false)
+			slot.dot:Show(false)
 		end
 	end
-	self.countLbl:SetText(#lib._order == #list and tostring(#list) or (#list .. "/" .. #lib._order))
+	self:PlacePill(self.countBg, self.countLbl, self.countRight, self.countY, 18,
+		#lib._order == #list and tostring(#list) or (#list .. "/" .. #lib._order))
 	updateScrollbar(self.listTrack, self.listThumb, self.listY, self.listH - 4, self.listOffset, #list, n)
 	if #list == 0 then
 		self.listEmpty:SetText(#lib._order == 0 and "No games registered" or "No results")
@@ -1778,11 +1873,9 @@ function UI:RefreshWelcome()
 		{ "VERSION", cleanVersion(lib._version) },
 	}
 	for i, card in ipairs(self.cards) do
-		local isLive = (i == 2 and m ~= nil)
 		card.label:SetText(data[i][1])
 		card.value:SetText(fit(data[i][2], self.cardChars))
-		card.value:SetToken((i == 2 and m == nil) and "muted" or (isLive and "live" or "text"))
-		card.bar:SetToken(isLive and "live" or ((i == 2 and m == nil) and "border" or "accent"))
+		card.value:SetToken(i == 2 and (m and "live" or "muted") or "text")
 	end
 	local b = w.Button
 	self.welcomeBtn:Show(b ~= nil)
@@ -1824,17 +1917,12 @@ function UI:RefreshGame(g)
 	-- the title is centred against the icon so no empty gap is left under it
 	local live = lib._matchedId == g.Id
 	local hasInfo = live or g.Version ~= nil
-	local top, tx = self.gameTop, self.gameTextX
-	local infoY = top + 48
-	self.gameTitle:Move(tx, hasInfo and (top + 20) or r:CenterY(top, self.bannerH, 17))
+	local tx = self.gameTextX
+	self.gameTitle:Move(tx, hasInfo and self.gameStackY or r:CenterY(self.gameTop, self.bannerH, 17))
 	self.gameLiveDot:Show(live)
 	self.gameLiveLbl:Show(live)
-	if live then
-		self.gameLiveDot:Move(tx, infoY + 3)
-		self.gameLiveLbl:Move(tx + 14, infoY)
-	end
 	local infoX = live and (tx + 14 + self.liveW + 14) or tx
-	self.gameInfo:Move(infoX, infoY)
+	self.gameInfo:Move(infoX, self.gameInfoY)
 	local infoPx = (tx + self.gameTitlePx) - infoX
 	self.gameInfo:SetText(g.Version and fit("v" .. cleanVersion(g.Version), r:Capacity(infoPx, 10)) or "")
 
@@ -1844,7 +1932,7 @@ function UI:RefreshGame(g)
 	for i, node in ipairs(self.descLines) do
 		node:SetText(lines[i] or "")
 	end
-	self.featCountLbl:SetText(tostring(#g.Features))
+	self:PlacePill(self.featCountBg, self.featCountLbl, self.featCountRight, self.featCountY, 18, tostring(#g.Features))
 end
 
 function UI:RefreshFeatures()
@@ -1866,7 +1954,7 @@ function UI:RefreshFeatures()
 			slot.label:SetText(fit(f, self.featChars))
 		end
 	end
-	updateScrollbar(self.featTrack, self.featThumb, self.featListTop, self.featListH - 2, self.featOffset, #list, n)
+	updateScrollbar(self.featTrack, self.featThumb, self.featListTop, self.featListH - 4, self.featOffset, #list, n)
 	if #list == 0 then
 		self.featEmpty:SetText("No features listed")
 		self.featEmpty:Show(true)
@@ -2054,8 +2142,8 @@ function UniversalLibrary.new(config)
 	self._query = ""
 	self._logs = {}
 	self._toastQueue = {}
-	self._themeName, self._themeOverrides = "Midnight", {}
-	self._theme = resolveTheme("Midnight", {})
+	self._themeName, self._themeOverrides = "Nebula", {}
+	self._theme = resolveTheme("Nebula", {})
 	self._ui = nil
 	self._welcome = {}
 	if config.Theme ~= nil then
@@ -2155,7 +2243,7 @@ function Library:SetTheme(config)
 		return self:_fail("SetTheme", "expected a theme name or a table")
 	end
 	if not Themes[name] then
-		return self:_fail("SetTheme", "unknown theme '" .. tostring(name) .. "'")
+		return self:_fail("SetTheme", "unknown theme '" .. tostring(name) .. "' (try Nebula, Midnight, Monochrome, Inverted)")
 	end
 	self._themeName, self._themeOverrides = name, overrides
 	self._theme = resolveTheme(name, overrides)
