@@ -1,11 +1,17 @@
-local LIB_VERSION = "3.0.0"
+--[[
+	UniversalLibrary v4  -  script hub UI
+	Built from real Roblox GUI instances (ScreenGui, UICorner, UIStroke, TweenService),
+	the same approach modern hub libraries use. The public API is unchanged:
+	  UniversalLibrary.new(config) / :AddGame / :SetWelcome / :SetTheme / :Notify / :Init / :Destroy
+]]
 
+local LIB_VERSION = "4.0.0"
 local LOG_TAG = "[Universal]"
-local ACTION_NAME = "UniversalLibrarySearchSink"
-local WHEEL_ACTION_NAME = "UniversalLibraryWheelSink"
 
+local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
-local ContextActionService = game:GetService("ContextActionService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
 local Workspace = game:GetService("Workspace")
 
 ----------------------------------------------------------------------
@@ -52,80 +58,6 @@ local function ulen(s)
 	return utf8.len(s) or #s
 end
 
-local function usub(s, n)
-	if ulen(s) <= n then
-		return s
-	end
-	local ok, off = pcall(utf8.offset, s, n + 1)
-	if ok and off then
-		return s:sub(1, off - 1)
-	end
-	return s:sub(1, n)
-end
-
--- keeps the START of a string, adds ".." when it has to cut
-local function fit(s, maxChars)
-	s = tostring(s)
-	maxChars = math.max(0, math.floor(maxChars))
-	if ulen(s) <= maxChars then
-		return s
-	end
-	return usub(s, math.max(0, maxChars - 2)) .. ".."
-end
-
--- keeps the END of a string (used by the search box so the caret stays visible)
-local function tail(s, maxChars)
-	s = tostring(s)
-	maxChars = math.max(0, math.floor(maxChars))
-	local n = ulen(s)
-	if n <= maxChars then
-		return s
-	end
-	local keep = math.max(0, maxChars - 2)
-	local ok, off = pcall(utf8.offset, s, n - keep + 1)
-	if ok and off then
-		return ".." .. s:sub(off)
-	end
-	return ".." .. s:sub(#s - keep + 1)
-end
-
-local function wrapText(str, maxChars, maxLines)
-	maxChars = math.max(4, maxChars)
-	local lines, cur = {}, ""
-	for w in tostring(str):gmatch("%S+") do
-		local word = w
-		while ulen(word) > maxChars do
-			if cur ~= "" then
-				lines[#lines + 1] = cur
-				cur = ""
-			end
-			local part = usub(word, maxChars)
-			lines[#lines + 1] = part
-			word = word:sub(#part + 1)
-		end
-		if word ~= "" then
-			if cur == "" then
-				cur = word
-			elseif ulen(cur) + 1 + ulen(word) <= maxChars then
-				cur = cur .. " " .. word
-			else
-				lines[#lines + 1] = cur
-				cur = word
-			end
-		end
-	end
-	if cur ~= "" then
-		lines[#lines + 1] = cur
-	end
-	if #lines > maxLines then
-		for i = #lines, maxLines + 1, -1 do
-			lines[i] = nil
-		end
-		lines[maxLines] = fit(lines[maxLines] .. "..", maxChars)
-	end
-	return lines
-end
-
 local function parseColor(v)
 	local t = typeof(v)
 	if t == "Color3" then
@@ -162,7 +94,7 @@ local function getEnvTable()
 	return nil
 end
 
--- Janitor: releases connections / instances / functions / threads --------
+-- Janitor: releases connections / instances / functions ------------------
 local Janitor = {}
 Janitor.__index = Janitor
 
@@ -179,104 +111,68 @@ function Janitor:Connect(signal, fn)
 	return self:Add(signal:Connect(fn))
 end
 
-function Janitor:_clean(item)
-	local t = typeof(item)
-	if t == "RBXScriptConnection" then
-		item:Disconnect()
-	elseif t == "function" then
-		item()
-	elseif t == "Instance" then
-		item:Destroy()
-	elseif t == "thread" then
-		pcall(task.cancel, item)
-	elseif t == "table" then
-		if type(item.Destroy) == "function" then
-			item:Destroy()
-		elseif type(item.Disconnect) == "function" then
-			item:Disconnect()
-		end
-	end
-end
-
 function Janitor:Cleanup()
 	local items = self._items
 	self._items = {}
 	for i = #items, 1, -1 do
-		pcall(self._clean, self, items[i])
-	end
-end
-
-----------------------------------------------------------------------
--- 2. ENVIRONMENT / CAPABILITY DETECTION
-----------------------------------------------------------------------
-
-local function destroyDrawing(obj)
-	if obj == nil then
-		return
-	end
-	if not pcall(function()
-		obj:Remove()
-	end) then
+		local item = items[i]
 		pcall(function()
-			obj:Destroy()
+			local t = typeof(item)
+			if t == "RBXScriptConnection" then
+				item:Disconnect()
+			elseif t == "function" then
+				item()
+			elseif t == "Instance" then
+				item:Destroy()
+			end
 		end)
 	end
 end
 
-local function probeDrawing(kind)
-	local ok, obj = pcall(function()
-		return Drawing.new(kind)
-	end)
-	if not ok or obj == nil then
-		return false
-	end
-	pcall(function()
-		obj.Visible = false
-	end)
-	destroyDrawing(obj)
-	return true
+----------------------------------------------------------------------
+-- 2. ENVIRONMENT
+----------------------------------------------------------------------
+
+local function hasFileApi()
+	return type(writefile) == "function" and type(getcustomasset) == "function"
 end
 
-local capsCache
-local function getCapabilities()
-	if capsCache then
-		return capsCache
-	end
-	local caps = {
-		Drawing = false,
-		Square = false,
-		Text = false,
-		Image = false,
-		Circle = false, -- optional: enables rounded corners (falls back to square corners)
-		Font = 3,
-		FontName = "Monospace",
-		GetEnv = getEnvTable() ~= nil,
-	}
-	local okD, D = pcall(function()
-		return Drawing
-	end)
-	if okD and D ~= nil then
-		caps.Drawing = true
-		caps.Square = probeDrawing("Square")
-		caps.Text = probeDrawing("Text")
-		caps.Image = probeDrawing("Image")
-		caps.Circle = probeDrawing("Circle")
-		local okF, f = pcall(function()
-			return Drawing.Fonts.Monospace
-		end)
-		if okF and f ~= nil then
-			caps.Font = f
+-- GUI parent: gethui() when the executor provides it, otherwise CoreGui, otherwise PlayerGui
+local function attachGui(gui)
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and typeof(hui) == "Instance" then
+			local ok2 = pcall(function()
+				gui.Parent = hui
+			end)
+			if ok2 and gui.Parent == hui then
+				return true, "gethui"
+			end
 		end
 	end
-	capsCache = caps
-	return caps
+	local okCG, coreGui = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if okCG and coreGui then
+		local ok2 = pcall(function()
+			gui.Parent = coreGui
+		end)
+		if ok2 and gui.Parent == coreGui then
+			return true, "CoreGui"
+		end
+	end
+	local lp = Players.LocalPlayer
+	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		gui.Parent = pg
+		return gui.Parent == pg, "PlayerGui"
+	end
+	return false, "none"
 end
 
 ----------------------------------------------------------------------
--- 2b. THUMBNAILS  (place id -> game icon PNG bytes, cached per session)
+-- 2b. THUMBNAILS  (place id -> game icon, written to a cache file so an ImageLabel can show it)
 ----------------------------------------------------------------------
-
-local HttpService = game:GetService("HttpService")
 
 local function httpGet(url)
 	local reqFn = (type(request) == "function" and request)
@@ -315,7 +211,28 @@ local function fetchPlaceIcon(placeId)
 	return httpGet(entry.imageUrl)
 end
 
-local Thumbs = { data = {}, state = {}, waiters = {} }
+local function makeAsset(pid, bytes)
+	if not hasFileApi() then
+		return nil
+	end
+	local folder = "UniversalLibrary"
+	pcall(function()
+		if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(folder) then
+			makefolder(folder)
+		end
+	end)
+	local path = folder .. "/icon_" .. string.format("%.0f", pid) .. ".png"
+	if not pcall(writefile, path, bytes) then
+		return nil
+	end
+	local ok, asset = pcall(getcustomasset, path)
+	if ok and type(asset) == "string" and asset ~= "" then
+		return asset
+	end
+	return nil
+end
+
+local Thumbs = { assets = {}, state = {}, waiters = {} }
 
 -- state[pid]: nil (never requested) | "loading" | "ready" | "failed"
 function Thumbs.Request(pid, cb)
@@ -340,8 +257,9 @@ function Thumbs.Request(pid, cb)
 	Thumbs.state[pid] = "loading"
 	task.spawn(function()
 		local ok, data = pcall(fetchPlaceIcon, pid)
-		if ok and type(data) == "string" and #data > 100 then
-			Thumbs.data[pid] = data
+		local asset = ok and type(data) == "string" and #data > 100 and makeAsset(pid, data) or nil
+		if asset then
+			Thumbs.assets[pid] = asset
 			Thumbs.state[pid] = "ready"
 		else
 			Thumbs.state[pid] = "failed"
@@ -358,8 +276,7 @@ end
 -- 3. THEMES
 ----------------------------------------------------------------------
 
--- Layering (back to front):  bg (window)  ->  panel (cards)  ->  panel2 (chips, rows, inputs)
--- Legacy tokens (btnHi, btnBorder, btnBorderHi, shadow) are still accepted by SetTheme.
+-- Layering (back to front):  bg (window) -> panel (cards, sidebar) -> panel2 (chips, inputs)
 local function defineTheme(t)
 	t.btnHi = t.btnHi or t.btnHover
 	t.btnBorder = t.btnBorder or t.border
@@ -369,30 +286,29 @@ local function defineTheme(t)
 end
 
 local Themes = {
-	-- default: near-black violet window, lifted cards, one vivid violet accent
 	Nebula = defineTheme({
-		bg = "#0A0A12", panel = "#12121C", panel2 = "#1B1B2A", hover = "#232336", border = "#2A2A40",
-		text = "#F2F2FA", textDim = "#A3A3BD", muted = "#6B6B88",
+		bg = "#0B0B13", panel = "#13131D", panel2 = "#1C1C2B", hover = "#1D1D2D", border = "#26263A",
+		text = "#F2F2FA", textDim = "#A5A5C0", muted = "#6C6C8A",
 		live = "#3DDC97", warn = "#FFB547", danger = "#FF5C6C",
-		accent = "#7B61FF", accentHover = "#917BFF", accentText = "#FFFFFF", accentDim = "#1E1A3D",
-		btn = "#232337", btnHover = "#2F2F4A", btnText = "#F2F2FA",
+		accent = "#7B61FF", accentHover = "#9580FF", accentText = "#FFFFFF", accentDim = "#211C45",
+		btn = "#22223A", btnHover = "#2E2E4A", btnText = "#F2F2FA",
 	}),
 	Midnight = defineTheme({
-		bg = "#0C0E13", panel = "#13161C", panel2 = "#1B1F27", hover = "#222733", border = "#2A303C",
+		bg = "#0C0E13", panel = "#13161C", panel2 = "#1B1F27", hover = "#1B2029", border = "#262C37",
 		text = "#EDF0F5", textDim = "#9AA3B2", muted = "#647084",
 		live = "#34D399", warn = "#F2B84B", danger = "#E5484D",
-		accent = "#6C9BFF", accentHover = "#8DB2FF", accentText = "#08101F", accentDim = "#18233F",
+		accent = "#5B8CFF", accentHover = "#7FA5FF", accentText = "#FFFFFF", accentDim = "#18233F",
 		btn = "#222733", btnHover = "#2D3442", btnText = "#EDF0F5",
 	}),
 	Monochrome = defineTheme({
-		bg = "#0A0A0A", panel = "#131313", panel2 = "#1C1C1C", hover = "#242424", border = "#2C2C2C",
+		bg = "#0A0A0A", panel = "#131313", panel2 = "#1C1C1C", hover = "#1C1C1C", border = "#2A2A2A",
 		text = "#F5F5F5", textDim = "#9A9A9A", muted = "#6B6B6B",
 		live = "#3DDC84", warn = "#E0B341", danger = "#D9534F",
 		accent = "#F2F2F2", accentHover = "#FFFFFF", accentText = "#0A0A0A", accentDim = "#262626",
 		btn = "#222222", btnHover = "#2E2E2E", btnText = "#FFFFFF",
 	}),
 	Inverted = defineTheme({
-		bg = "#F2F2F5", panel = "#E8E8EC", panel2 = "#DCDCE2", hover = "#D2D2DA", border = "#C4C4CC",
+		bg = "#F2F2F5", panel = "#E8E8EC", panel2 = "#DCDCE2", hover = "#DEDEE4", border = "#C9C9D1",
 		text = "#0B0B10", textDim = "#55555F", muted = "#8A8A94",
 		live = "#1E9E55", warn = "#B7791F", danger = "#D13438",
 		accent = "#111111", accentHover = "#333333", accentText = "#FFFFFF", accentDim = "#CFCFD6",
@@ -422,1480 +338,260 @@ local function resolveTheme(name, overrides)
 end
 
 ----------------------------------------------------------------------
--- 4. DRAWING RENDERER  (retained mode, pooled, change-only writes)
+-- 4. UI
 ----------------------------------------------------------------------
 
-local function newGroup(parent)
-	local g = { hidden = false, parent = parent, nodes = {}, children = {} }
-	if parent then
-		table.insert(parent.children, g)
-	end
-	return g
-end
+local L = { W = 560, H = 370, TOP = 40, SIDE = 170, GAP = 8 }
 
-local function groupHidden(g)
-	while g do
-		if g.hidden then
-			return true
-		end
-		g = g.parent
-	end
-	return false
-end
-
-local Node = {}
-Node.__index = Node
-
--- writes a Drawing property only when the value changed
-function Node:_prop(prop, value)
-	local cache = self.cache
-	if cache[prop] ~= value then
-		cache[prop] = value
-		self.obj[prop] = value
-	end
-end
-
-function Node:_flush()
-	local r = self.renderer
-	if r.destroyed then
-		return
-	end
-	local vis = self.shown and r.visible and not groupHidden(self.group)
-	if not vis then
-		self:_prop("Visible", false)
-		return
-	end
-	local ox = self.absolute and 0 or r.ox
-	local oy = self.absolute and 0 or r.oy
-	self:_prop("Position", Vector2.new(math.floor(ox + self.lx + 0.5), math.floor(oy + self.ly + 0.5)))
-	if self.kind == "Rect" or self.kind == "Image" then
-		self:_prop("Size", Vector2.new(self.w, self.h))
-	elseif self.kind == "Circle" then
-		self:_prop("Radius", self.rad)
-	end
-	self:_prop("Visible", true)
-end
-
-function Node:Move(x, y)
-	if self.align == "right" then
-		self.ax = x
-		self.lx = x - self.renderer:TextWidth(self.text or "", self.size)
-	else
-		self.lx = x
-	end
-	self.ly = y
-	self:_flush()
-end
-
-function Node:Resize(w, h)
-	self.w, self.h = w, h
-	self:_flush()
-end
-
-function Node:Show(b)
-	if self.shown ~= b then
-		self.shown = b
-		self:_flush()
-	end
-end
-
-function Node:SetToken(tok)
-	self.token = tok
-	self:_prop("Color", self.renderer.theme[tok])
-end
-
-function Node:SetFilled(b)
-	self:_prop("Filled", b)
-end
-
-function Node:SetImage(data)
-	self:_prop("Data", data)
-end
-
-function Node:SetText(s)
-	s = tostring(s)
-	if self.text == s then
-		return
-	end
-	self.text = s
-	self:_prop("Text", s)
-	if self.align == "right" then
-		self.lx = self.ax - self.renderer:TextWidth(s, self.size)
-	end
-	self:_flush()
-end
-
-local Renderer = {}
-Renderer.__index = Renderer
-
-function Renderer.new(caps, theme)
-	return setmetatable({
-		caps = caps,
-		theme = theme,
-		nodes = {},
-		ox = 0,
-		oy = 0,
-		visible = true,
-		destroyed = false,
-		charRatio = 0.62, -- average glyph width / font size (replaced by the measured value when possible)
-		lineRatio = 1.2, -- text line height / font size
-		nudge = 1, -- px added when vertically centring text (glyphs sit high in their line box)
-	}, Renderer)
-end
-
--- measures the average glyph width and the line height of the chosen font once
-function Renderer:MeasureFont()
-	local ok, obj = pcall(function()
-		return Drawing.new("Text")
-	end)
-	if ok and obj then
-		pcall(function()
-			obj.Font = self.caps.Font
-			obj.Size = 20
-			obj.Text = "MMMMMMMMMMMMMMMMMMMM"
-			obj.Position = Vector2.new(-3000, -3000)
-			obj.Visible = true
-			local b = obj.TextBounds
-			if b and b.X > 0 then
-				local ratio = b.X / 20 / 20
-				if ratio >= 0.4 and ratio <= 0.8 then
-					self.charRatio = ratio
-				end
-			end
-			if b and b.Y > 0 then
-				local lr = b.Y / 20
-				if lr >= 0.9 and lr <= 1.8 then
-					self.lineRatio = lr
-				end
-			end
-		end)
-		destroyDrawing(obj)
-	end
-end
-
-function Renderer:TextWidth(str, size)
-	return ulen(str) * size * self.charRatio
-end
-
--- how many characters fit in `px` pixels (small safety margin so text never touches an edge)
-function Renderer:Capacity(px, size)
-	return math.max(1, math.floor(px / (size * self.charRatio * 1.03)))
-end
-
--- top Y that vertically centres one line of text of `size` inside a box
-function Renderer:CenterY(boxY, boxH, size)
-	return math.floor(boxY + (boxH - size * self.lineRatio) / 2 + self.nudge + 0.5)
-end
-
--- real pixel width of a label's current text (nil when the executor cannot report it)
-function Renderer:RealWidth(node)
-	local ok, w = pcall(function()
-		local b = node.obj.TextBounds
-		return b and b.X
-	end)
-	if ok and type(w) == "number" and w > 0 then
-		return w
-	end
-	return nil
-end
-
--- best known width of a label: the real measured width when it looks sane,
--- otherwise a deliberately generous estimate so text errs on the side of fitting
-function Renderer:LabelWidth(node)
-	local est = ulen(node.text or "") * node.size * self.charRatio
-	local real = self:RealWidth(node)
-	if real and real >= est * 0.6 and real <= est * 2 then
-		return real
-	end
-	return est * 1.1
-end
-
--- sets the label to `str`, cut with ".." so it is never wider than maxPx
-function Renderer:FitLabel(node, str, maxPx)
-	str = tostring(str)
-	local function width(s)
-		node:SetText(s)
-		return self:LabelWidth(node)
-	end
-	if width(str) <= maxPx then
-		return str
-	end
-	local lo, hi = 0, math.max(0, ulen(str) - 1) -- largest n where fit(str, n) fits
-	while lo < hi do
-		local mid = math.ceil((lo + hi) / 2)
-		if width(fit(str, mid)) <= maxPx then
-			lo = mid
-		else
-			hi = mid - 1
-		end
-	end
-	local out = fit(str, lo)
-	node:SetText(out)
-	return out
-end
-
-function Renderer:_register(node, group)
-	node.renderer = self
-	node.group = group
-	node.cache = {}
-	node.shown = true
-	table.insert(self.nodes, node)
-	if group then
-		table.insert(group.nodes, node)
-	end
-	pcall(function()
-		node.obj.ZIndex = node.z
-	end)
-end
-
-function Renderer:Rect(o)
-	local node = setmetatable({
-		obj = Drawing.new("Square"),
-		kind = "Rect",
-		lx = o.x or 0,
-		ly = o.y or 0,
-		w = o.w or 0,
-		h = o.h or 0,
-		token = o.token or "panel",
-		absolute = o.absolute,
-		z = o.z or 1,
-	}, Node)
-	self:_register(node, o.group)
-	node:_prop("Filled", o.filled ~= false)
-	node:_prop("Thickness", 1)
-	node:_prop("Transparency", o.alpha or 1)
-	node:_prop("Color", self.theme[node.token])
-	node:_flush()
-	return node
-end
-
--- Filled circle. x / y are the CENTRE.
-function Renderer:Circle(o)
-	local node = setmetatable({
-		obj = Drawing.new("Circle"),
-		kind = "Circle",
-		lx = o.x or 0,
-		ly = o.y or 0,
-		rad = o.r or 4,
-		token = o.token or "panel",
-		absolute = o.absolute,
-		z = o.z or 1,
-	}, Node)
-	self:_register(node, o.group)
-	node:_prop("Filled", true)
-	node:_prop("Thickness", 1)
-	node:_prop("Transparency", 1)
-	node:_prop("Color", self.theme[node.token])
-	pcall(function()
-		node.obj.NumSides = clamp(math.floor((o.r or 4) * 3), 16, 48)
-	end)
-	node:_flush()
-	return node
-end
-
-function Renderer:Label(o)
-	local node = setmetatable({
-		obj = Drawing.new("Text"),
-		kind = "Text",
-		lx = o.x or 0,
-		ly = o.y or 0,
-		ax = o.x or 0,
-		size = o.size or 12,
-		align = o.align or "left",
-		token = o.token or "text",
-		absolute = o.absolute,
-		z = o.z or 5,
-	}, Node)
-	self:_register(node, o.group)
-	node:_prop("Font", self.caps.Font)
-	node:_prop("Size", node.size)
-	node:_prop("Outline", false)
-	node:_prop("Center", node.align == "center")
-	node:_prop("Transparency", 1)
-	node:_prop("Color", self.theme[node.token])
-	node:SetText(o.text or "")
-	return node
-end
-
--- Image: Size is set to the box size exactly. Game icons are square, so a
--- square box gives a perfect fit with no stretching. Without Drawing "Image"
--- support this returns an inert stub and the UI shows initials instead.
-local NOOP_NODE = setmetatable({}, { __index = function()
-	return function() end
-end })
-
-function Renderer:Image(o)
-	if not self.caps.Image then
-		return NOOP_NODE
-	end
-	local node = setmetatable({
-		obj = Drawing.new("Image"),
-		kind = "Image",
-		lx = o.x or 0,
-		ly = o.y or 0,
-		w = o.w or 0,
-		h = o.h or 0,
-		token = "text",
-		absolute = o.absolute,
-		z = o.z or 4,
-	}, Node)
-	self:_register(node, o.group)
-	node:_prop("Transparency", 1)
-	node.shown = false
-	node:_flush()
-	return node
-end
-
-----------------------------------------------------------------------
--- Rounded rectangle: two overlapping rectangles + four corner circles.
--- It behaves like a single node (Move / Resize / Show / SetToken). Its parts
--- are ordinary nodes, so groups, theming, visibility and cleanup just work.
--- Without Drawing "Circle" support it degrades to one plain square.
-----------------------------------------------------------------------
-local RR = {}
-RR.__index = RR
-
-function RR:_layout()
-	if self.sq then
-		local s = self.sq
-		s.lx, s.ly, s.w, s.h = self.x, self.y, self.w, self.h
-		s:_flush()
-		return
-	end
-	local x, y, w, h = self.x, self.y, self.w, self.h
-	local rad = math.max(0, math.min(self.rad, math.floor(math.min(w, h) / 2)))
-	local p = self.parts
-	local function rect(node, nx, ny, nw, nh)
-		local on = nw > 0 and nh > 0
-		node.lx, node.ly, node.w, node.h = nx, ny, math.max(nw, 0), math.max(nh, 0)
-		node.need = on
-		node.shown = self.shown and on
-		node:_flush()
-	end
-	local function circ(node, ccx, ccy)
-		local on = rad > 0
-		node.lx, node.ly, node.rad = ccx, ccy, math.max(rad, 1)
-		node.need = on
-		node.shown = self.shown and on
-		node:_flush()
-	end
-	rect(p[1], x, y + rad, w, h - 2 * rad)
-	rect(p[2], x + rad, y, w - 2 * rad, h)
-	circ(p[3], x + rad, y + rad)
-	circ(p[4], x + w - rad, y + rad)
-	circ(p[5], x + rad, y + h - rad)
-	circ(p[6], x + w - rad, y + h - rad)
-end
-
-function RR:Move(x, y)
-	self.x, self.y = x, y
-	self:_layout()
-end
-
-function RR:Resize(w, h)
-	self.w, self.h = w, h
-	self:_layout()
-end
-
-function RR:Show(b)
-	if self.shown == b then
-		return
-	end
-	self.shown = b
-	if self.sq then
-		self.sq:Show(b)
-		return
-	end
-	for _, n in ipairs(self.parts) do
-		n:Show(b and n.need ~= false)
-	end
-end
-
-function RR:SetToken(tok)
-	self.token = tok
-	if self.sq then
-		self.sq:SetToken(tok)
-		return
-	end
-	for _, n in ipairs(self.parts) do
-		n:SetToken(tok)
-	end
-end
-
-function Renderer:RRect(o)
-	local h = setmetatable({
-		x = o.x or 0, y = o.y or 0, w = o.w or 0, h = o.h or 0,
-		rad = o.r or 8, shown = true, token = o.token or "panel",
-	}, RR)
-	local function rect()
-		return self:Rect({ token = h.token, group = o.group, z = o.z, absolute = o.absolute })
-	end
-	if not self.caps.Circle then
-		h.sq = rect()
-	else
-		local function circ()
-			return self:Circle({ token = h.token, group = o.group, z = o.z, absolute = o.absolute, r = 2 })
-		end
-		h.parts = { rect(), rect(), circ(), circ(), circ(), circ() }
-	end
-	h:_layout()
-	return h
-end
-
-function Renderer:SetOrigin(x, y)
-	x, y = math.floor(x), math.floor(y)
-	if x == self.ox and y == self.oy then
-		return
-	end
-	self.ox, self.oy = x, y
-	for _, n in ipairs(self.nodes) do
-		n:_flush()
-	end
-end
-
-function Renderer:SetVisible(b)
-	if self.visible == b then
-		return
-	end
-	self.visible = b
-	for _, n in ipairs(self.nodes) do
-		n:_flush()
-	end
-end
-
-function Renderer:SetGroupHidden(g, hidden)
-	if g.hidden == hidden then
-		return
-	end
-	g.hidden = hidden
-	local function walk(grp)
-		for _, n in ipairs(grp.nodes) do
-			n:_flush()
-		end
-		for _, c in ipairs(grp.children) do
-			walk(c)
-		end
-	end
-	walk(g)
-end
-
-function Renderer:ApplyTheme(theme)
-	self.theme = theme
-	for _, n in ipairs(self.nodes) do
-		if n.kind ~= "Image" then
-			n:_prop("Color", theme[n.token])
-		end
-	end
-end
-
-function Renderer:Destroy()
-	if self.destroyed then
-		return
-	end
-	self.destroyed = true
-	for _, n in ipairs(self.nodes) do
-		destroyDrawing(n.obj)
-	end
-	self.nodes = {}
-end
-
-----------------------------------------------------------------------
--- 5. UI: LAYOUT, COMPONENTS, INPUT
-----------------------------------------------------------------------
-
--- Type scale:  10 caption  /  11-12 body  /  13 row title  /  15-17 heading  /  22 hero
--- Layout: a borderless rounded window holding a top bar and two floating cards
--- (left: game list, right: welcome page or game page).
-local L = {
-	W = 760, H = 500,
-	PAD = 14, TOPBAR = 44, GAP = 12,
-	LEFT_W = 250,
-	ROW_H = 48, LIST_ROW = 28,
-	TOAST_W = 284, TOAST_H = 54,
+local F = {
+	Bold = Enum.Font.GothamBold,
+	Semi = Enum.Font.GothamSemibold,
+	Med = Enum.Font.GothamMedium,
+	Reg = Enum.Font.Gotham,
 }
+
+local TI_FAST = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local TI_MED = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 local LEVEL_TOKEN = { info = "accent", ok = "live", warn = "warn", error = "danger" }
 
-local DIGITS = {
-	Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
-	Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9",
-}
-
-local SEARCH_KEYS = {}
-for c in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):gmatch(".") do
-	table.insert(SEARCH_KEYS, Enum.KeyCode[c])
+local function tween(inst, info, props)
+	local t = TweenService:Create(inst, info, props)
+	t:Play()
+	return t
 end
-for name in pairs(DIGITS) do
-	table.insert(SEARCH_KEYS, Enum.KeyCode[name])
-end
-for _, name in ipairs({ "Space", "Backspace", "Return", "Escape", "Minus", "Period" }) do
-	table.insert(SEARCH_KEYS, Enum.KeyCode[name])
-end
-
-local function keyToChar(kc, shift)
-	if kc == Enum.KeyCode.Space then
-		return " "
-	elseif kc == Enum.KeyCode.Minus then
-		return shift and "_" or "-"
-	elseif kc == Enum.KeyCode.Period then
-		return "."
-	end
-	local name = kc.Name
-	if #name == 1 and name:match("%a") then
-		return shift and name:upper() or name:lower()
-	end
-	return DIGITS[name]
-end
-
-local uiCounter = 0
 
 local UI = {}
 UI.__index = UI
 
-function UI.new(lib, caps)
+function UI.new(lib)
 	local self = setmetatable({}, UI)
-	uiCounter = uiCounter + 1
-	self.keyAction = ACTION_NAME .. uiCounter
-	self.wheelAction = WHEEL_ACTION_NAME .. uiCounter
-	self.wheelBound = false
-	self.lib, self.caps = lib, caps
+	self.lib = lib
 	self.janitor = Janitor.new()
-	self.regions, self.slots, self.featSlots, self.toastSlots = {}, {}, {}, {}
-	self.descLines, self.cards = {}, {}
-	self.thumbWait = {}
-	self.welcomeLines = {}
-	self.listOffset, self.featOffset = 0, 0
-	self.tipToken, self.filterToken = 0, 0
-	self.focused, self.dead = false, false
-	self.r = Renderer.new(caps, lib._theme)
-	self.r:MeasureFont()
-	local vp = viewportSize()
-	local pos = lib._position
-	local x = pos and pos.X or (vp.X - L.W) / 2
-	local y = pos and pos.Y or (vp.Y - L.H) / 2
-	self.r.ox = clamp(math.floor(x), 0, math.max(0, vp.X - L.W))
-	self.r.oy = clamp(math.floor(y), 0, math.max(0, vp.Y - L.H))
+	self.theme = lib._theme
+	self.bindings = {}
+	self.bmap = setmetatable({}, { __mode = "k" })
+	self.grads = {}
+	self.items = {}
+	self.dead = false
+	self.visible = false
+	self.minimized = false
+	self.toastActive, self.toastSeq = 0, 0
+	self.shownPage = nil
+	self.featFor = nil
 	return self
 end
 
--- Regions: input hit-boxes in window-local coordinates -------------------
-function UI:AddRegion(o)
-	local reg = {
-		id = o.id, x = o.x, y = o.y, w = o.w, h = o.h, group = o.group,
-		z = o.z or 1, on = o.on ~= false, drag = o.drag,
-		onClick = o.onClick, onEnter = o.onEnter, onLeave = o.onLeave,
-		onScroll = o.onScroll, tooltip = o.tooltip,
-	}
-	table.insert(self.regions, reg)
-	return reg
-end
-
-function UI:RegionAt(px, py, pred)
-	if not self.r.visible then
-		return nil
-	end
-	local lx, ly = px - self.r.ox, py - self.r.oy
-	local best
-	for _, g in ipairs(self.regions) do
-		if g.on and lx >= g.x and lx < g.x + g.w and ly >= g.y and ly < g.y + g.h
-			and (not pred or pred(g)) and not groupHidden(g.group) then
-			if not best or g.z >= best.z then
-				best = g
-			end
-		end
-	end
-	return best
-end
-
-function UI:OverWindow(px, py)
-	local r = self.r
-	return r.visible and px >= r.ox and px < r.ox + L.W and py >= r.oy and py < r.oy + L.H
-end
-
-function UI:SetHover(reg)
-	if reg == self.hover then
-		return
-	end
-	local old = self.hover
-	self.hover = reg
-	if old and old.onLeave then
-		old.onLeave()
-	end
-	if reg and reg.onEnter then
-		reg.onEnter()
-	end
-	self:UpdateTooltip()
-end
-
-function UI:ReHover()
-	if self.dead or self.drag then
-		return
-	end
-	local m = UserInputService:GetMouseLocation()
-	self:SetHover(self:RegionAt(m.X, m.Y))
-end
-
--- Button component: fully rounded pill (a square button becomes a circle) -----
---   default  soft raised fill, brightens on hover
---   primary  solid accent fill
---   danger   looks like default, turns red on hover (close button)
-function UI:Button(o)
-	local r = self.r
-	local size = o.size or 11
-	local x, y, w, h, z = o.x, o.y, o.w, o.h, o.z or 8
-	local b = {
-		enabled = true, hover = false, active = false,
-		primary = o.primary == true, danger = o.danger == true,
-		maxChars = r:Capacity(w - 22, size),
-	}
-	b.bg = r:RRect({ x = x, y = y, w = w, h = h, r = math.floor(h / 2), token = "btn", group = o.group, z = z })
-	b.label = r:Label({
-		x = x + w / 2, y = r:CenterY(y, h, size), size = size,
-		align = "center", token = "btnText", group = o.group, z = z + 2,
-		text = fit(o.text or "", b.maxChars),
-	})
-	b.region = self:AddRegion({
-		x = x, y = y, w = w, h = h, group = o.group, z = z, tooltip = o.tooltip,
-		onClick = function()
-			if b.enabled and o.onClick then
-				o.onClick(b)
-			end
-		end,
-		onEnter = function()
-			b.hover = true
-			b:Refresh()
-		end,
-		onLeave = function()
-			b.hover = false
-			b:Refresh()
-		end,
-	})
-	function b:Refresh()
-		local hot = self.hover and self.enabled
-		if not self.enabled then
-			self.bg:SetToken("panel2")
-			self.label:SetToken("muted")
-		elseif self.primary then
-			self.bg:SetToken(hot and "accentHover" or "accent")
-			self.label:SetToken("accentText")
-		elseif self.danger and hot then
-			self.bg:SetToken("danger")
-			self.label:SetToken("btnText")
+-- Element factory ----------------------------------------------------------
+-- tokens maps a property to a theme token, e.g. { BackgroundColor3 = "panel" }; those
+-- properties follow the theme when it changes.
+function UI:Make(class, props, tokens)
+	local inst = Instance.new(class)
+	local parent
+	for k, v in pairs(props or {}) do
+		if k == "Parent" then
+			parent = v
 		else
-			self.bg:SetToken((hot or self.active) and "btnHover" or "btn")
-			self.label:SetToken("btnText")
+			inst[k] = v
 		end
 	end
-	function b:SetText(s)
-		self.label:SetText(fit(s, self.maxChars))
+	if tokens then
+		local m = self.bmap[inst]
+		if not m then
+			m = {}
+			self.bmap[inst] = m
+		end
+		for prop, tok in pairs(tokens) do
+			inst[prop] = self.theme[tok]
+			local b = { inst = inst, prop = prop, token = tok }
+			m[prop] = b
+			self.bindings[#self.bindings + 1] = b
+		end
 	end
-	function b:SetEnabled(e)
-		self.enabled = e
-		self:Refresh()
+	inst.Parent = parent
+	return inst
+end
+
+function UI:Frame(props, tokens)
+	props.BorderSizePixel = 0
+	return self:Make("Frame", props, tokens)
+end
+
+function UI:Label(props, tokens)
+	props.BackgroundTransparency = 1
+	props.BorderSizePixel = 0
+	props.Font = props.Font or F.Med
+	props.TextSize = props.TextSize or 12
+	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+	props.TextYAlignment = props.TextYAlignment or Enum.TextYAlignment.Center
+	return self:Make("TextLabel", props, tokens or { TextColor3 = "text" })
+end
+
+function UI:Corner(parent, r)
+	return self:Make("UICorner", { CornerRadius = UDim.new(0, r), Parent = parent })
+end
+
+function UI:Stroke(parent, token, thickness)
+	return self:Make("UIStroke", {
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = parent,
+	}, { Color = token or "border" })
+end
+
+function UI:Pad(parent, l, t, r, b)
+	return self:Make("UIPadding", {
+		PaddingLeft = UDim.new(0, l or 0), PaddingTop = UDim.new(0, t or 0),
+		PaddingRight = UDim.new(0, r or 0), PaddingBottom = UDim.new(0, b or 0),
+		Parent = parent,
+	})
+end
+
+function UI:List(parent, padding, dir, ha, va)
+	return self:Make("UIListLayout", {
+		Padding = UDim.new(0, padding or 0),
+		FillDirection = dir or Enum.FillDirection.Vertical,
+		HorizontalAlignment = ha or Enum.HorizontalAlignment.Left,
+		VerticalAlignment = va or Enum.VerticalAlignment.Top,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = parent,
+	})
+end
+
+function UI:Gradient(parent, t0, t1, rotation)
+	local g = Instance.new("UIGradient")
+	g.Rotation = rotation or 90
+	g.Color = ColorSequence.new(self.theme[t0], self.theme[t1])
+	g.Parent = parent
+	self.grads[#self.grads + 1] = { grad = g, t0 = t0, t1 = t1 }
+	return g
+end
+
+-- change the theme token of one property (optionally tweened)
+function UI:Retoken(inst, prop, token, info)
+	local m = self.bmap[inst]
+	local b = m and m[prop]
+	if not b or b.token == token then
+		return
 	end
-	function b:SetActive(a)
-		self.active = a
-		self:Refresh()
+	b.token = token
+	local target = self.theme[token]
+	if info then
+		tween(inst, info, { [prop] = target })
+	else
+		inst[prop] = target
 	end
-	function b:Show(s)
-		self.bg:Show(s)
-		self.label:Show(s)
-		self.region.on = s
+end
+
+function UI:ApplyTheme()
+	self.theme = self.lib._theme
+	local keep = {}
+	for _, b in ipairs(self.bindings) do
+		if b.inst.Parent ~= nil then
+			b.inst[b.prop] = self.theme[b.token]
+			keep[#keep + 1] = b
+		end
 	end
-	b:Refresh()
+	self.bindings = keep
+	for _, g in ipairs(self.grads) do
+		g.grad.Color = ColorSequence.new(self.theme[g.t0], self.theme[g.t1])
+	end
+end
+
+-- transparent click target laid over a frame
+function UI:Hit(parent, h)
+	local b = self:Make("TextButton", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Text = "", AutoButtonColor = false, ZIndex = 5, Parent = parent,
+	})
+	if h.Click then
+		b.Activated:Connect(h.Click)
+	end
+	if h.Enter then
+		b.MouseEnter:Connect(h.Enter)
+	end
+	if h.Leave then
+		b.MouseLeave:Connect(h.Leave)
+	end
 	return b
 end
 
--- small helper: a pill with a label, right-aligned at rightX (counts, version chip)
-function UI:PlacePill(bg, lbl, rightX, y, h, text)
-	lbl:SetText(text)
-	local w = math.floor(self.r:LabelWidth(lbl)) + 18
-	local x = rightX - w
-	bg:Resize(w, h)
-	bg:Move(x, y)
-	lbl:Move(x + 9, self.r:CenterY(y, h, lbl.size))
-	return x
-end
-
--- Build -------------------------------------------------------------------
-function UI:Build()
-	local r, lib = self.r, self.lib
-	local W, H, PAD = L.W, L.H, L.PAD
-	local lr = r.lineRatio
-
-	local cardTop = PAD + L.TOPBAR + 8
-	local cardBottom = H - PAD
-	local cardH = cardBottom - cardTop
-	local leftX, leftW = PAD, L.LEFT_W
-	local rightX = leftX + leftW + L.GAP
-	local rightW = W - PAD - rightX
-	local cx = rightX + 22
-	local cw = rightW - 44
-	self.cx, self.cw = cx, cw
-	self.cardTop, self.cardBottom = cardTop, cardBottom
-
-	local gHeader, gBody = newGroup(nil), newGroup(nil)
-	local gWelcome, gGame = newGroup(gBody), newGroup(gBody)
-	gGame.hidden = true
-	local gTip = newGroup(nil)
-	gTip.hidden = true
-	self.groups = { header = gHeader, body = gBody, welcome = gWelcome, game = gGame, tip = gTip }
-
-	-- window: 1px ring + rounded body (no title bar, no square edges) -----------
-	r:RRect({ x = -1, y = -1, w = W + 2, h = H + 2, r = 19, token = "border", z = 1 })
-	self.frameBg = r:RRect({ x = 0, y = 0, w = W, h = H, r = 18, token = "bg", z = 2 })
-
-	-- top bar -----------------------------------------------------------------
-	local midY = PAD + math.floor(L.TOPBAR / 2)
-	local MARK = 40
-	local markCX = PAD + 4 + MARK / 2
-	r:Circle({ x = markCX, y = midY, r = MARK / 2, token = "accent", group = gHeader, z = 4 })
-	self.markLbl = r:Label({
-		x = markCX, y = r:CenterY(midY - MARK / 2, MARK, 18), size = 18, align = "center",
-		token = "accentText", group = gHeader, z = 6,
-	})
-	self.titleX = markCX + MARK / 2 + 12
-	local stackH = (15 + 10) * lr + 3
-	local stackY = math.floor(midY - stackH / 2)
-	self.titleLbl = r:Label({ x = self.titleX, y = stackY, size = 15, token = "text", group = gHeader, z = 6 })
-	self.subtitleLbl = r:Label({
-		x = self.titleX, y = math.floor(stackY + 15 * lr + 3), size = 10, token = "textDim", group = gHeader, z = 6,
-	})
-
-	local BTN = 30
-	local btnY = midY - BTN / 2
-	local closeX = W - PAD - BTN
-	local homeW = 72
-	local homeX = closeX - 8 - homeW
-	self.headerRight = homeX - 10 -- the version chip ends before the HOME button
-	self.verBg = r:RRect({ r = 11, token = "panel", group = gHeader, z = 4 })
-	self.versionLbl = r:Label({ size = 10, token = "textDim", group = gHeader, z = 6 })
-	self.btnClose = self:Button({
-		x = closeX, y = btnY, w = BTN, h = BTN, text = "X", group = gHeader, z = 6, danger = true,
-		onClick = function() lib:Destroy() end, tooltip = "Close",
-	})
-	self.btnHome = self:Button({
-		x = homeX, y = btnY, w = homeW, h = BTN, text = "HOME", group = gHeader, z = 6,
-		onClick = function() lib:_selectGame(nil) end, tooltip = "Back to the welcome page",
-	})
-	self.btnHome:Show(false)
-	self:AddRegion({ id = "drag", x = 0, y = 0, w = W, h = cardTop, group = gHeader, z = 1, drag = true })
-
-	-- left card: game list -------------------------------------------------------
-	r:RRect({ x = leftX, y = cardTop, w = leftW, h = cardH, r = 16, token = "panel", group = gBody, z = 3 })
-	r:Label({ x = leftX + 18, y = r:CenterY(cardTop + 14, 22, 11), size = 11, text = "GAMES", token = "text", group = gBody, z = 6 })
-	self.countBg = r:RRect({ r = 9, token = "panel2", group = gBody, z = 4 })
-	self.countLbl = r:Label({ size = 10, token = "textDim", group = gBody, z = 6 })
-	self.countRight = leftX + leftW - 16
-	self.countY = cardTop + 15
-
-	local sx, sy, sh = leftX + 12, cardTop + 44, 34
-	local sw = leftW - 24
-	self.searchRing = r:RRect({ x = sx, y = sy, w = sw, h = sh, r = 17, token = "border", group = gBody, z = 4 })
-	r:RRect({ x = sx + 1, y = sy + 1, w = sw - 2, h = sh - 2, r = 16, token = "panel2", group = gBody, z = 5 })
-	self.searchLbl = r:Label({ x = sx + 16, y = r:CenterY(sy, sh, 12), size = 12, token = "muted", group = gBody, z = 7 })
-	self.searchChars = r:Capacity(sw - 32, 12)
-	self:AddRegion({ id = "search", x = sx, y = sy, w = sw, h = sh, group = gBody, z = 3, tooltip = "Click to type; Esc clears" })
-
-	local STATUS_H = 36
-	local listY = cardTop + 90
-	local listBottom = cardBottom - STATUS_H - 4
-	local ROW = L.ROW_H
-	local slotCount = math.max(1, math.floor((listBottom - listY) / ROW))
-	self.listY, self.listH = listY, slotCount * ROW
-	local rowX = leftX + 10
-	local rowW = leftW - 10 - 14
-	local rowBoxH = ROW - 4
-	local ICON_S = 34
-	local textX = rowX + 8 + ICON_S + 10
-	local textPx = (rowX + rowW) - textX - 22
-	self.rowTitleChars, self.rowDescChars = r:Capacity(textPx, 13), r:Capacity(textPx, 10)
-	for i = 1, slotCount do
-		local y = listY + (i - 1) * ROW
-		local iy = y + math.floor((rowBoxH - ICON_S) / 2)
-		local slot = { hover = false, on = false }
-		slot.bg = r:RRect({ x = rowX, y = y, w = rowW, h = rowBoxH, r = 13, token = "panel", group = gBody, z = 4 })
-		slot.tile = r:RRect({ x = rowX + 8, y = iy, w = ICON_S, h = ICON_S, r = 10, token = "panel2", group = gBody, z = 5 })
-		slot.img = r:Image({ x = rowX + 8 + 3, y = iy + 3, w = ICON_S - 6, h = ICON_S - 6, group = gBody, z = 6 })
-		slot.initial = r:Label({
-			x = rowX + 8 + ICON_S / 2, y = r:CenterY(iy, ICON_S, 14), size = 14, align = "center",
-			token = "textDim", group = gBody, z = 8,
-		})
-		local titleH = math.ceil(13 * lr)
-		local descH = math.ceil(10 * lr)
-		local ty = y + math.floor((rowBoxH - (titleH + 2 + descH)) / 2)
-		slot.title = r:Label({ x = textX, y = ty, size = 13, token = "text", group = gBody, z = 8 })
-		slot.desc = r:Label({ x = textX, y = ty + titleH + 2, size = 10, token = "muted", group = gBody, z = 8 })
-		slot.dot = r:Circle({ x = rowX + rowW - 16, y = y + rowBoxH / 2, r = 4, token = "live", group = gBody, z = 7 })
-		slot.nodes = { slot.bg, slot.tile, slot.img, slot.initial, slot.title, slot.desc }
-		slot.region = self:AddRegion({
-			x = rowX, y = y, w = rowW, h = rowBoxH, group = gBody, z = 4, on = false,
-			onClick = function()
-				if slot.id then
-					lib:_selectGame(slot.id)
-				end
-			end,
-			onEnter = function()
-				slot.hover = true
-				self:RefreshSlotVisual(slot)
-			end,
-			onLeave = function()
-				slot.hover = false
-				self:RefreshSlotVisual(slot)
-			end,
-			tooltip = function()
-				local g = slot.id and lib._games[slot.id]
-				if not g then
-					return nil
-				end
-				return lib._matchedId == g.Id and (g.Title .. " - you are in this game") or g.Title
-			end,
-		})
-		self.slots[i] = slot
-	end
-	self.listTrack = r:Rect({ x = leftX + leftW - 9, y = listY, w = 3, h = self.listH - 4, token = "panel2", group = gBody, z = 4 })
-	self.listThumb = r:Rect({ x = leftX + leftW - 9, y = listY, w = 3, h = 20, token = "muted", group = gBody, z = 5 })
-	self.listEmpty = r:Label({ x = leftX + leftW / 2, y = listY + 24, size = 11, align = "center", token = "muted", group = gBody, z = 6 })
-	self:AddRegion({
-		x = leftX, y = listY, w = leftW, h = self.listH, group = gBody, z = 2,
-		onScroll = function(d)
-			self.listOffset = self.listOffset + d
-			self:RefreshList()
-		end,
-	})
-
-	-- status line at the bottom of the left card
-	local statusTop = cardBottom - STATUS_H
-	r:Rect({ x = leftX + 16, y = statusTop, w = leftW - 32, h = 1, token = "border", group = gBody, z = 4 })
-	self.footDot = r:Circle({ x = leftX + 20, y = statusTop + 1 + (STATUS_H - 1) / 2, r = 3, token = "muted", group = gBody, z = 6 })
-	self.footLbl = r:Label({
-		x = leftX + 32, y = r:CenterY(statusTop + 1, STATUS_H - 1, 10), size = 10, token = "textDim", group = gBody, z = 6,
-	})
-	self.footPx = leftW - 32 - 16
-
-	-- right card -----------------------------------------------------------------
-	r:RRect({ x = rightX, y = cardTop, w = rightW, h = cardH, r = 16, token = "panel", group = gBody, z = 3 })
-	self.hintLbl = r:Label({
-		x = cx + cw, y = r:CenterY(cardBottom - 30, 22, 10), size = 10, align = "right", token = "muted", group = gBody, z = 6,
-	})
-	local contentBottom = cardBottom - 30
-
-	-- welcome view: block centred in the card ------------------------------------
-	local mid = math.floor(cx + cw / 2)
-	local LOGO, SUB_LH, CARD_H, BTN_H = 60, 18, 64, 38
-	local TITLE_H = math.ceil(22 * lr)
-	local blockH = LOGO + 16 + TITLE_H + 8 + SUB_LH * 2 + 26 + CARD_H + 26 + BTN_H
-	local areaH = contentBottom - cardTop
-	local wy = cardTop + math.max(10, math.floor((areaH - blockH) / 2))
-	r:Circle({ x = mid, y = wy + LOGO / 2, r = LOGO / 2, token = "accent", group = gWelcome, z = 4 })
-	self.welcomeMark = r:Label({
-		x = mid, y = r:CenterY(wy, LOGO, 26), size = 26, align = "center", token = "accentText", group = gWelcome, z = 6,
-	})
-	local titleY = wy + LOGO + 16
-	self.welcomeTitle = r:Label({ x = mid, y = titleY, size = 22, align = "center", token = "text", group = gWelcome, z = 6 })
-	self.welcomeChars = r:Capacity(cw - 24, 12)
-	for i = 1, 2 do
-		self.welcomeLines[i] = r:Label({
-			x = mid, y = titleY + TITLE_H + 8 + (i - 1) * SUB_LH, size = 12, align = "center",
-			token = "textDim", group = gWelcome, z = 6,
-		})
-	end
-	local gap = 10
-	local cardW = math.floor((cw - gap * 2) / 3)
-	local cardsX = cx + math.floor((cw - (cardW * 3 + gap * 2)) / 2)
-	local cardY = titleY + TITLE_H + 8 + SUB_LH * 2 + 26
-	self.cardChars = r:Capacity(cardW - 24, 16)
-	local statH = math.ceil(10 * lr) + 4 + math.ceil(16 * lr)
-	local statY = cardY + math.floor((CARD_H - statH) / 2)
-	for i = 1, 3 do
-		local x = cardsX + (i - 1) * (cardW + gap)
-		local cmid = x + math.floor(cardW / 2)
-		local card = {}
-		card.bg = r:RRect({ x = x, y = cardY, w = cardW, h = CARD_H, r = 14, token = "panel2", group = gWelcome, z = 4 })
-		card.label = r:Label({ x = cmid, y = statY, size = 10, align = "center", token = "textDim", group = gWelcome, z = 6 })
-		card.value = r:Label({ x = cmid, y = statY + math.ceil(10 * lr) + 4, size = 16, align = "center", token = "text", group = gWelcome, z = 6 })
-		self.cards[i] = card
-	end
-	local wbW = 210
-	self.welcomeBtn = self:Button({
-		x = cx + math.floor((cw - wbW) / 2), y = cardY + CARD_H + 26, w = wbW, h = BTN_H, text = "", size = 12,
-		primary = true, group = gWelcome, z = 8,
-		onClick = function() lib:_welcomeAction() end,
-	})
-
-	-- game view ----------------------------------------------------------------------
-	local top = cardTop + 20
-	self.gameTop = top
-	local BANNER_H, ICON, runW, runH = 82, 58, 96, 36
-	self.bannerH = BANNER_H
-	r:RRect({ x = cx, y = top, w = cw, h = BANNER_H, r = 16, token = "accentDim", group = gGame, z = 4 })
-	local iconX, iconY = cx + 14, top + math.floor((BANNER_H - ICON) / 2)
-	self.gameTile = r:RRect({ x = iconX, y = iconY, w = ICON, h = ICON, r = 14, token = "bg", group = gGame, z = 5 })
-	self.gameImg = r:Image({ x = iconX + 4, y = iconY + 4, w = ICON - 8, h = ICON - 8, group = gGame, z = 6 })
-	self.gameInitial = r:Label({
-		x = iconX + ICON / 2, y = r:CenterY(iconY, ICON, 22), size = 22, align = "center",
-		token = "text", group = gGame, z = 8,
-	})
-	local gtX = iconX + ICON + 16
-	local titlePx = (cx + cw - 14 - runW - 16) - gtX
-	self.gameTextX, self.gameTitlePx = gtX, titlePx
-	local t17, t10 = math.ceil(17 * lr), math.ceil(10 * lr)
-	self.gameStackY = top + math.floor((BANNER_H - (t17 + 5 + t10)) / 2)
-	self.gameInfoY = self.gameStackY + t17 + 5
-	self.gameTitle = r:Label({ x = gtX, y = self.gameStackY, size = 17, token = "text", group = gGame, z = 8 })
-	self.gameInfo = r:Label({ x = gtX, y = self.gameInfoY, size = 10, token = "textDim", group = gGame, z = 8 })
-	self.liveW = r:TextWidth("CURRENT GAME", 10)
-	self.gameLiveDot = r:Circle({ x = gtX + 3, y = self.gameInfoY + t10 / 2, r = 3, token = "live", group = gGame, z = 8 })
-	self.gameLiveLbl = r:Label({ x = gtX + 14, y = self.gameInfoY, size = 10, text = "CURRENT GAME", token = "live", group = gGame, z = 8 })
-	self.runBtn = self:Button({
-		x = cx + cw - 14 - runW, y = top + math.floor((BANNER_H - runH) / 2), w = runW, h = runH, text = "RUN", size = 12,
-		primary = true, group = gGame, z = 9,
-		onClick = function()
-			local g = lib._games[lib._selectedId]
-			if g then
-				lib:_runGame(g)
-			end
-		end,
-		tooltip = function()
-			local g = lib._games[lib._selectedId]
-			if not g then
-				return nil
-			end
-			return lib:_hasScript(g) and "Run this script and close the loader" or "No script attached"
-		end,
-	})
-
-	local aboutY = top + BANNER_H + 16
-	r:Label({ x = cx + 2, y = aboutY, size = 10, text = "ABOUT", token = "muted", group = gGame, z = 6 })
-	self.descChars = r:Capacity(cw - 8, 12)
-	local DESC_LH = 16
-	for i = 1, 3 do
-		self.descLines[i] = r:Label({
-			x = cx + 2, y = aboutY + 18 + (i - 1) * DESC_LH, size = 12, token = "textDim", group = gGame, z = 6,
-		})
-	end
-	local featHeadY = aboutY + 18 + DESC_LH * 3 + 14
-	r:Label({ x = cx + 2, y = r:CenterY(featHeadY, 18, 10), size = 10, text = "FEATURES", token = "muted", group = gGame, z = 6 })
-	self.featCountBg = r:RRect({ r = 9, token = "panel2", group = gGame, z = 4 })
-	self.featCountLbl = r:Label({ size = 10, token = "textDim", group = gGame, z = 6 })
-	self.featCountRight, self.featCountY = cx + cw, featHeadY
-
-	-- feature list: read-only rounded rows (no hover / click); the mouse wheel scrolls it
-	local listTop = featHeadY + 26
-	local LR = L.LIST_ROW
-	local rows = math.max(1, math.floor((contentBottom - listTop) / LR))
-	self.featListTop = listTop
-	self.featListH = rows * LR
-	self.featChars = r:Capacity(cw - 28 - 14, 12)
-	local rowH = LR - 4
-	for i = 1, rows do
-		local y = listTop + (i - 1) * LR
-		self.featSlots[i] = {
-			bg = r:RRect({ x = cx, y = y, w = cw, h = rowH, r = 10, token = "panel2", group = gGame, z = 4 }),
-			dot = r:Circle({ x = cx + 14, y = y + rowH / 2, r = 3, token = "accent", group = gGame, z = 6 }),
-			label = r:Label({ x = cx + 28, y = r:CenterY(y, rowH, 12), size = 12, token = "text", group = gGame, z = 8 }),
-		}
-	end
-	self.featTrack = r:Rect({ x = cx + cw + 9, y = listTop, w = 3, h = self.featListH - 4, token = "panel2", group = gGame, z = 4 })
-	self.featThumb = r:Rect({ x = cx + cw + 9, y = listTop, w = 3, h = 20, token = "muted", group = gGame, z = 5 })
-	self.featEmpty = r:Label({ x = cx + 14, y = r:CenterY(listTop, rowH, 12), size = 12, token = "muted", group = gGame, z = 6 })
-	self:AddRegion({
-		x = cx, y = listTop, w = cw + 12, h = self.featListH, group = gGame, z = 2,
-		onScroll = function(d)
-			self.featOffset = self.featOffset + d
-			self:RefreshFeatures()
-		end,
-	})
-
-	-- toasts: rounded cards whose outline colour shows the level -----------------------
-	self.toastTitleChars = r:Capacity(L.TOAST_W - 36, 12)
-	self.toastMsgChars = r:Capacity(L.TOAST_W - 36, 10)
-	local t12, tm10 = math.ceil(12 * lr), math.ceil(10 * lr)
-	for i = 1, 3 do
-		local grp = newGroup(nil)
-		grp.hidden = true
-		local x = W - PAD - 12 - L.TOAST_W
-		local y = cardTop + 12 + (i - 1) * (L.TOAST_H + 8)
-		local slot = { group = grp, token = 0, active = false }
-		slot.ring = r:RRect({ x = x, y = y, w = L.TOAST_W, h = L.TOAST_H, r = 14, token = "accent", group = grp, z = 20 })
-		slot.bg = r:RRect({ x = x + 1, y = y + 1, w = L.TOAST_W - 2, h = L.TOAST_H - 2, r = 13, token = "panel2", group = grp, z = 21 })
-		local ty = y + math.floor((L.TOAST_H - (t12 + 3 + tm10)) / 2)
-		slot.title = r:Label({ x = x + 18, y = ty, size = 12, token = "text", group = grp, z = 23 })
-		slot.msg = r:Label({ x = x + 18, y = ty + t12 + 3, size = 10, token = "textDim", group = grp, z = 23 })
-		slot.region = self:AddRegion({
-			x = x, y = y, w = L.TOAST_W, h = L.TOAST_H, group = grp, z = 20,
-			onClick = function() self:DismissToast(slot) end,
-		})
-		self.toastSlots[i] = slot
-	end
-
-	-- tooltip (absolute screen coordinates) ------------------------------------------------
-	self.tipRing = r:RRect({ w = 10, h = 26, r = 9, token = "border", absolute = true, group = gTip, z = 40 })
-	self.tipBg = r:RRect({ w = 8, h = 24, r = 8, token = "panel2", absolute = true, group = gTip, z = 41 })
-	self.tipLbl = r:Label({ size = 11, token = "text", absolute = true, group = gTip, z = 43 })
-end
-
--- Input -------------------------------------------------------------------
-local function guarded(ui, fn)
-	return function(...)
-		local ok, err = pcall(fn, ...)
-		if not ok and not ui.dead then
-			ui.lib:_log("error", "UI: " .. tostring(err))
-		end
-	end
-end
-
-function UI:Bind()
-	local j = self.janitor
-	j:Connect(UserInputService.InputBegan, guarded(self, function(input, processed)
-		self:OnInputBegan(input, processed)
-	end))
-	j:Connect(UserInputService.InputEnded, guarded(self, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			self.drag = nil
-		end
-	end))
-	j:Connect(UserInputService.InputChanged, guarded(self, function(input)
-		self:OnInputChanged(input)
-	end))
-	local cam = Workspace.CurrentCamera
-	if cam then
-		j:Connect(cam:GetPropertyChangedSignal("ViewportSize"), guarded(self, function()
-			self:ClampWindow()
-		end))
-	end
-	self._keyHandler = guarded(self, function(_, state, input)
-		if state == Enum.UserInputState.Begin then
-			self:OnKey(input)
+-- Buttons: primary (solid accent) / default / danger (red on hover) -------------
+function UI:Button(o)
+	local kind = o.Kind or "default"
+	local restTok = kind == "primary" and "accent" or "btn"
+	local hoverTok = kind == "primary" and "accentHover" or (kind == "danger" and "danger" or "btnHover")
+	local textTok = kind == "primary" and "accentText" or "btnText"
+	local btn = self:Make("TextButton", {
+		Parent = o.Parent, Size = o.Size, Position = o.Position, AnchorPoint = o.AnchorPoint,
+		LayoutOrder = o.LayoutOrder or 0, AutoButtonColor = false, BorderSizePixel = 0,
+		Text = o.Text or "", Font = F.Semi, TextSize = o.TextSize or 12,
+	}, { BackgroundColor3 = restTok, TextColor3 = textTok })
+	self:Corner(btn, o.Radius or 8)
+	local scale = Instance.new("UIScale")
+	scale.Parent = btn
+	local api = { inst = btn, enabled = true }
+	btn.MouseEnter:Connect(function()
+		if api.enabled then
+			self:Retoken(btn, "BackgroundColor3", hoverTok, TI_FAST)
 		end
 	end)
-
-	-- Mouse wheel: while the cursor is over the window the wheel is sunk (so the
-	-- game camera does not zoom) and used to scroll the lists instead.
-	self._wheelHandler = function(_, _, input)
-		local ok, sink = pcall(self.OnWheel, self, input)
-		if ok and sink then
-			return Enum.ContextActionResult.Sink
+	btn.MouseLeave:Connect(function()
+		if api.enabled then
+			self:Retoken(btn, "BackgroundColor3", restTok, TI_FAST)
 		end
-		return Enum.ContextActionResult.Pass
-	end
-	local bound = pcall(function()
-		ContextActionService:BindActionAtPriority(
-			self.wheelAction, self._wheelHandler, false, 3000, Enum.UserInputType.MouseWheel
-		)
+		tween(scale, TI_FAST, { Scale = 1 })
 	end)
-	self.wheelBound = bound
-	if bound then
-		j:Add(function()
-			pcall(function()
-				ContextActionService:UnbindAction(self.wheelAction)
-			end)
-		end)
-	end
-end
-
--- returns true when the wheel event belongs to the UI (and must not reach the game)
-function UI:OnWheel(input)
-	if self.dead or not self.r.visible then
-		return false
-	end
-	local m = UserInputService:GetMouseLocation()
-	if not self:OverWindow(m.X, m.Y) then
-		return false
-	end
-	local z = input.Position.Z
-	if z ~= 0 then
-		local reg = self:RegionAt(m.X, m.Y, function(g)
-			return g.onScroll ~= nil
-		end)
-		if reg then
-			reg.onScroll(z > 0 and -1 or 1)
-		end
-	end
-	return true
-end
-
-function UI:OnInputBegan(input, processed)
-	if self.dead then
-		return
-	end
-	local t = input.UserInputType
-	if t == Enum.UserInputType.MouseButton1 then
-		local m = UserInputService:GetMouseLocation()
-		local reg = self:RegionAt(m.X, m.Y)
-		self:HideTooltip()
-		self:SetFocus(reg ~= nil and reg.id == "search")
-		if reg then
-			if reg.drag then
-				self.drag = { dx = m.X - self.r.ox, dy = m.Y - self.r.oy }
-			elseif reg.onClick then
-				reg.onClick()
-			end
-		end
-	elseif t == Enum.UserInputType.Keyboard and not processed and not self.focused
-		and input.KeyCode == self.lib._toggleKey then
-		self:SetVisible(not self.r.visible)
-	end
-end
-
-function UI:OnInputChanged(input)
-	if self.dead then
-		return
-	end
-	local t = input.UserInputType
-	if t == Enum.UserInputType.MouseMovement then
-		local m = UserInputService:GetMouseLocation()
-		if self.drag then
-			local vp = viewportSize()
-			self.r:SetOrigin(
-				clamp(m.X - self.drag.dx, 0, math.max(0, vp.X - L.W)),
-				clamp(m.Y - self.drag.dy, 0, math.max(0, vp.Y - L.H))
-			)
-		else
-			self:SetHover(self:RegionAt(m.X, m.Y))
-		end
-	elseif t == Enum.UserInputType.MouseWheel and not self.wheelBound then
-		-- fallback only: when ContextActionService could not bind the wheel sink
-		self:OnWheel(input)
-	end
-end
-
--- Search field ---------------------------------------------------------------
-function UI:SetFocus(b)
-	if self.focused == b then
-		return
-	end
-	self.focused = b
-	if b then
-		pcall(function()
-			ContextActionService:BindActionAtPriority(
-				self.keyAction,
-				function(...)
-					self._keyHandler(...)
-					return Enum.ContextActionResult.Sink
-				end,
-				false, 3000, table.unpack(SEARCH_KEYS)
-			)
-		end)
-	else
-		pcall(function()
-			ContextActionService:UnbindAction(self.keyAction)
-		end)
-	end
-	if not self.dead then
-		self:RefreshSearch()
-	end
-end
-
-function UI:OnKey(input)
-	local lib = self.lib
-	local kc = input.KeyCode
-	if kc == Enum.KeyCode.Escape then
-		if lib._query ~= "" then
-			self:SetQuery("")
-		else
-			self:SetFocus(false)
-		end
-	elseif kc == Enum.KeyCode.Return then
-		self:SetFocus(false)
-	elseif kc == Enum.KeyCode.Backspace then
-		if #lib._query > 0 then
-			self:SetQuery(lib._query:sub(1, -2))
-		end
-	else
-		local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
-		local ch = keyToChar(kc, shift)
-		if ch and #lib._query < 32 then
-			self:SetQuery(lib._query .. ch)
-		end
-	end
-end
-
-function UI:SetQuery(q)
-	self.lib._query = q
-	self:RefreshSearch()
-	self.filterToken = self.filterToken + 1
-	local token = self.filterToken
-	task.delay(0.12, function() -- debounce
-		if self.dead or self.filterToken ~= token then
-			return
-		end
-		self.lib:_rebuildFilter()
-		self.listOffset = 0
-		self:RefreshList()
-	end)
-end
-
--- Window management ----------------------------------------------------------
-function UI:ClampWindow()
-	if self.dead then
-		return
-	end
-	local vp = viewportSize()
-	self.r:SetOrigin(
-		clamp(self.r.ox, 0, math.max(0, vp.X - L.W)),
-		clamp(self.r.oy, 0, math.max(0, vp.Y - L.H))
-	)
-end
-
-function UI:SetVisible(b)
-	if not b then
-		self:SetFocus(false)
-		self:HideTooltip()
-		self.drag = nil
-	end
-	self.r:SetVisible(b)
-	if b then
-		self:ReHover()
-	end
-end
-
-function UI:Show()
-	self:SetVisible(true)
-end
-
--- Tooltip ----------------------------------------------------------------------
-function UI:HideTooltip()
-	self.tipToken = self.tipToken + 1
-	if not self.dead then
-		self.r:SetGroupHidden(self.groups.tip, true)
-	end
-end
-
-function UI:UpdateTooltip()
-	self:HideTooltip()
-	local token = self.tipToken
-	local reg = self.hover
-	if not reg or not reg.tooltip then
-		return
-	end
-	task.delay(0.45, function()
-		if self.dead or self.tipToken ~= token or self.hover ~= reg or self.drag then
-			return
-		end
-		local tip = reg.tooltip
-		if type(tip) == "function" then
-			tip = tip()
-		end
-		if type(tip) == "string" and tip ~= "" then
-			self:ShowTooltip(tip)
+	btn.MouseButton1Down:Connect(function()
+		if api.enabled then
+			tween(scale, TI_FAST, { Scale = 0.96 })
 		end
 	end)
-end
-
-function UI:ShowTooltip(text)
-	local r = self.r
-	local m = UserInputService:GetMouseLocation()
-	local vp = viewportSize()
-	text = fit(text, r:Capacity(math.max(40, vp.X - 64), 11)) -- never wider than the screen
-	local w = math.floor(r:TextWidth(text, 11)) + 24
-	local h = 26
-	local x = clamp(m.X + 14, 0, math.max(0, vp.X - w))
-	local y = clamp(m.Y + 20, 0, math.max(0, vp.Y - h))
-	self.tipRing:Resize(w, h)
-	self.tipRing:Move(x, y)
-	self.tipBg:Resize(w - 2, h - 2)
-	self.tipBg:Move(x + 1, y + 1)
-	self.tipLbl:SetText(text)
-	self.tipLbl:Move(x + 12, r:CenterY(y, h, 11))
-	r:SetGroupHidden(self.groups.tip, false)
-end
-
--- Toasts -------------------------------------------------------------------------
-function UI:PumpToasts()
-	local q = self.lib._toastQueue
-	for _, slot in ipairs(self.toastSlots) do
-		if #q == 0 then
-			break
-		end
-		if not slot.active then
-			self:ShowToast(slot, table.remove(q, 1))
-		end
-	end
-end
-
-function UI:ShowToast(slot, item)
-	slot.active = true
-	slot.token = slot.token + 1
-	local token = slot.token
-	slot.ring:SetToken(item.token or "accent")
-	slot.title:SetText(fit(item.title, self.toastTitleChars))
-	slot.msg:SetText(fit(item.message, self.toastMsgChars))
-	self.r:SetGroupHidden(slot.group, false)
-	task.delay(item.duration, function()
-		if not self.dead and slot.token == token then
-			self:DismissToast(slot)
+	btn.MouseButton1Up:Connect(function()
+		tween(scale, TI_FAST, { Scale = 1 })
+	end)
+	btn.Activated:Connect(function()
+		if api.enabled and o.OnClick then
+			o.OnClick(api)
 		end
 	end)
+	function api:SetText(s)
+		btn.Text = s
+	end
+	function api:SetEnabled(e)
+		self.enabled = e
+		local ui = btn
+		UI.Retoken(self.ui, ui, "BackgroundColor3", e and restTok or "panel2", TI_FAST)
+		UI.Retoken(self.ui, ui, "TextColor3", e and textTok or "muted", TI_FAST)
+	end
+	api.ui = self
+	return api
 end
 
-function UI:DismissToast(slot)
-	if not slot.active then
-		return
-	end
-	slot.active = false
-	slot.token = slot.token + 1
-	self.r:SetGroupHidden(slot.group, true)
-	self:PumpToasts()
-	self:ReHover()
+-- Icon tile: shows a picture when there is one, otherwise the game's initial -------
+function UI:Icon(parent, size, pos, radius, textSize)
+	local tile = self:Frame({ Size = UDim2.fromOffset(size, size), Position = pos, Parent = parent }, { BackgroundColor3 = "panel2" })
+	self:Corner(tile, radius)
+	local img = self:Make("ImageLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScaleType = Enum.ScaleType.Crop, Visible = false, Parent = tile,
+	})
+	self:Corner(img, radius)
+	local initial = self:Label({
+		Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+		Font = F.Bold, TextSize = textSize, Parent = tile,
+	}, { TextColor3 = "textDim" })
+	return { tile = tile, img = img, initial = initial }
 end
 
--- Refresh (data -> drawing properties, change-only writes) -----------------------
-function UI:RefreshHeader()
-	local lib, r = self.lib, self.r
-	self.markLbl:SetText((lib._title:match("%w") or "U"):upper())
-
-	-- version chip sits at the right end of the top bar (left of HOME); the title and
-	-- subtitle are cut to the space left of it using the real measured text width
-	local chipH = 22
-	local chipY = L.PAD + math.floor(L.TOPBAR / 2) - chipH / 2
-	local chipX = self:PlacePill(self.verBg, self.versionLbl, self.headerRight, chipY, chipH,
-		fit("v" .. cleanVersion(lib._version), 12))
-	local maxPx = chipX - self.titleX - 16
-	r:FitLabel(self.titleLbl, lib._title, maxPx)
-	r:FitLabel(self.subtitleLbl, lib._subtitle, maxPx)
-end
-
-function UI:RefreshFooter()
-	local lib, r = self.lib, self.r
-	local m = lib._matchedId and lib._games[lib._matchedId]
-	self.footDot:SetToken(m and "live" or "muted")
-	r:FitLabel(self.footLbl, m and ("Detected: " .. m.Title) or "No supported game detected", self.footPx)
-	r:FitLabel(self.hintLbl, "[" .. lib._toggleKey.Name .. "] show / hide", 200)
-	self.hintLbl:Move(self.cx + self.cw, self.hintLbl.ly)
-end
-
-function UI:RefreshSearch()
-	local q = self.lib._query
-	if q == "" and not self.focused then
-		self.searchLbl:SetText("Search games...")
-		self.searchLbl:SetToken("muted")
-	else
-		-- show the END of the text so the caret never leaves the box
-		self.searchLbl:SetText(tail(q, self.searchChars - (self.focused and 1 or 0)) .. (self.focused and "|" or ""))
-		self.searchLbl:SetToken("text")
-	end
-	self.searchRing:SetToken(self.focused and "accent" or "border")
-end
-
-function UI:SetSlotShown(slot, b)
-	slot.on = b
-	for _, n in ipairs(slot.nodes) do
-		n:Show(b)
-	end
-	slot.region.on = b
-end
-
-function UI:RefreshSlotVisual(slot)
-	local lib = self.lib
-	local g = slot.id and lib._games[slot.id]
-	if not g then
-		slot.dot:Show(false)
-		return
-	end
-	local selected = lib._selectedId == g.Id
-	local live = lib._matchedId == g.Id
-	local hover = slot.hover
-	-- selected rows are filled with the accent colour; hover just lifts the row
-	slot.bg:SetToken(selected and "accent" or (hover and "hover" or "panel"))
-	slot.tile:SetToken(selected and "accentDim" or "panel2")
-	slot.initial:SetToken(selected and "text" or "textDim")
-	slot.title:SetToken(selected and "accentText" or ((hover) and "text" or "textDim"))
-	slot.desc:SetToken(selected and "accentText" or (live and "live" or "muted"))
-	slot.dot:Show(slot.on and live)
-end
-
-local function updateScrollbar(track, thumb, top, height, offset, total, visible)
-	if total <= visible then
-		track:Show(false)
-		thumb:Show(false)
-		return
-	end
-	local th = math.max(18, math.floor(height * visible / total))
-	local maxOff = total - visible
-	local ty = top + math.floor((height - th) * (offset / maxOff))
-	track:Show(true)
-	thumb:Show(true)
-	thumb:Resize(3, th)
-	thumb:Move(thumb.lx, ty)
-end
-
-function UI:RefreshList()
-	local lib = self.lib
-	local list = lib._filtered
-	local n = #self.slots
-	local maxOff = math.max(0, #list - n)
-	self.listOffset = clamp(self.listOffset, 0, maxOff)
-	for i, slot in ipairs(self.slots) do
-		local id = list[self.listOffset + i]
-		local g = id and lib._games[id]
-		if g then
-			slot.id = g.Id
-			slot.initial:SetText(g._initial)
-			slot.title:SetText(fit(g.Title, self.rowTitleChars))
-			slot.desc:SetText(lib._matchedId == g.Id and "CURRENT GAME" or fit(g.Description or "", self.rowDescChars))
-			self:SetSlotShown(slot, true)
-			self:ApplyThumb(slot.img, slot.initial, g)
-			self:RefreshSlotVisual(slot)
-		else
-			slot.id = nil
-			slot.hover = false
-			self:SetSlotShown(slot, false)
-			slot.dot:Show(false)
-		end
-	end
-	self:PlacePill(self.countBg, self.countLbl, self.countRight, self.countY, 18,
-		#lib._order == #list and tostring(#list) or (#list .. "/" .. #lib._order))
-	updateScrollbar(self.listTrack, self.listThumb, self.listY, self.listH - 4, self.listOffset, #list, n)
-	if #list == 0 then
-		self.listEmpty:SetText(#lib._order == 0 and "No games registered" or "No results")
-		self.listEmpty:Show(true)
-	else
-		self.listEmpty:Show(false)
-	end
-	self:ReHover()
-end
-
-function UI:RefreshWelcome()
-	local lib = self.lib
-	local w = lib._welcome
-	self.welcomeMark:SetText((lib._title:match("%w") or "U"):upper())
-	self.r:FitLabel(self.welcomeTitle, w.Title or ("Welcome to " .. titleCase(lib._title)), self.cw - 8)
-	local sub = w.Subtitle or "Select a game from the library to explore its information and available features."
-	local lines = wrapText(sub, self.welcomeChars, #self.welcomeLines)
-	for i, node in ipairs(self.welcomeLines) do
-		node:SetText(lines[i] or "")
-	end
-	local m = lib._matchedId and lib._games[lib._matchedId]
-	local data = {
-		{ "GAMES", tostring(#lib._order) },
-		{ "CURRENT", m and m.Title or "None" },
-		{ "VERSION", cleanVersion(lib._version) },
-	}
-	for i, card in ipairs(self.cards) do
-		card.label:SetText(data[i][1])
-		card.value:SetText(fit(data[i][2], self.cardChars))
-		card.value:SetToken(i == 2 and (m and "live" or "muted") or "text")
-	end
-	local b = w.Button
-	self.welcomeBtn:Show(b ~= nil)
-	if b then
-		self.welcomeBtn:SetText(b.Text)
-		self.welcomeBtn:SetEnabled(true)
-	end
-end
-
-function UI:ApplyThumb(img, initial, g)
-	local pid = g._thumbPlace
-	if pid and self.caps.Image then
+function UI:ApplyIcon(icon, g)
+	local image = g and g._iconImage
+	if not image and g and g._thumbPlace and hasFileApi() then
+		local pid = g._thumbPlace
 		local st = Thumbs.state[pid]
 		if st == "ready" then
-			img:SetImage(Thumbs.data[pid])
-			img:Show(true)
-			initial:Show(false)
-			return
-		elseif st == nil or (st == "loading" and not self.thumbWait[pid]) then
-			self.thumbWait[pid] = true
+			image = Thumbs.assets[pid]
+		elseif st == nil then
 			Thumbs.Request(pid, function()
 				if not self.dead then
 					self.lib:_refresh("List", "Content")
@@ -1903,111 +599,768 @@ function UI:ApplyThumb(img, initial, g)
 			end)
 		end
 	end
-	img:Show(false)
-	initial:Show(true)
+	if image then
+		icon.img.Image = image
+		icon.img.Visible = true
+		icon.initial.Visible = false
+	else
+		icon.img.Visible = false
+		icon.initial.Visible = true
+		icon.initial.Text = g and g._initial or "?"
+	end
+end
+
+function UI:SectionLabel(parent, text, order)
+	local f = self:Frame({ Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, LayoutOrder = order, Parent = parent })
+	local lbl = self:Label({ Size = UDim2.fromScale(1, 1), Text = text, TextSize = 10, Font = F.Semi, Parent = f }, { TextColor3 = "muted" })
+	return f, lbl
+end
+
+-- Row state: selected rows get a tinted fill and an accent bar, hover just lifts the row
+function UI:SetRowState(row, selected, hover)
+	self:Retoken(row.frame, "BackgroundColor3", selected and "accentDim" or (hover and "hover" or "panel"), TI_FAST)
+	if row.sel ~= selected then
+		row.sel = selected
+		tween(row.bar, TI_FAST, { Size = UDim2.fromOffset(3, selected and 16 or 0) })
+	end
+	self:Retoken(row.title, "TextColor3", (selected or hover) and "text" or "textDim", TI_FAST)
+	if row.icons then
+		for _, sq in ipairs(row.icons) do
+			self:Retoken(sq, "BackgroundColor3", selected and "accent" or "textDim", TI_FAST)
+		end
+	end
+end
+
+-- Build ---------------------------------------------------------------------------
+function UI:Build()
+	local lib = self.lib
+	local W, H, TOP, SIDE, GAP = L.W, L.H, L.TOP, L.SIDE, L.GAP
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "UniversalLibrary"
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 1000
+	local attached, where = attachGui(gui)
+	if not attached then
+		gui:Destroy()
+		error("could not parent the ScreenGui (no gethui, CoreGui or PlayerGui available)", 0)
+	end
+	self.gui, self.parentName = gui, where
+
+	-- window ----------------------------------------------------------------
+	local pos = lib._position
+	local startPos = pos and UDim2.fromOffset(pos.X + W / 2, pos.Y + H / 2) or UDim2.fromScale(0.5, 0.5)
+	local main = self:Make("CanvasGroup", {
+		Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5), Position = startPos,
+		Size = UDim2.fromOffset(W, H), BorderSizePixel = 0, Active = true,
+		GroupTransparency = 1, Visible = false, Parent = gui,
+	}, { BackgroundColor3 = "bg" })
+	self.main = main
+	self.scale = Instance.new("UIScale")
+	self.scale.Parent = main
+	self:Corner(main, 14)
+	self:Stroke(main, "border", 1)
+
+	-- top bar -----------------------------------------------------------------
+	local top = self:Frame({ Name = "TopBar", Size = UDim2.new(1, 0, 0, TOP), BackgroundTransparency = 1, Active = true, Parent = main })
+	self.topBar = top
+	self:Frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), Parent = top }, { BackgroundColor3 = "border" })
+
+	local logo = self:Frame({
+		Size = UDim2.fromOffset(24, 24), Position = UDim2.new(0, 12, 0.5, -12),
+		BackgroundColor3 = Color3.new(1, 1, 1), Parent = top,
+	})
+	self:Corner(logo, 7)
+	self:Gradient(logo, "accent", "accentHover", 45)
+	self.logoLbl = self:Label({
+		Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+		Font = F.Bold, TextSize = 13, Parent = logo,
+	}, { TextColor3 = "accentText" })
+
+	local titleBox = self:Frame({
+		Size = UDim2.new(1, -(48 + 150), 1, -1), Position = UDim2.fromOffset(46, 0),
+		BackgroundTransparency = 1, ClipsDescendants = true, Parent = top,
+	})
+	self:List(titleBox, 8, Enum.FillDirection.Horizontal, nil, Enum.VerticalAlignment.Center)
+	self.titleLbl = self:Label({
+		Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X,
+		Font = F.Bold, TextSize = 13, LayoutOrder = 1, Parent = titleBox,
+	})
+	self.subLbl = self:Label({
+		Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X,
+		Font = F.Reg, TextSize = 11, LayoutOrder = 2, Parent = titleBox,
+	}, { TextColor3 = "textDim" })
+
+	local right = self:Frame({
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.fromOffset(0, 24), AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1, Parent = top,
+	})
+	self:List(right, 6, Enum.FillDirection.Horizontal, nil, Enum.VerticalAlignment.Center)
+	local chip = self:Frame({ Size = UDim2.fromOffset(0, 20), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1, Parent = right }, { BackgroundColor3 = "panel2" })
+	self:Corner(chip, 10)
+	self:Pad(chip, 9, 0, 9, 0)
+	self.verLbl = self:Label({
+		Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X,
+		Font = F.Med, TextSize = 10, Parent = chip,
+	}, { TextColor3 = "textDim" })
+	self.minBtn = self:Button({
+		Parent = right, Text = "-", Size = UDim2.fromOffset(24, 24), TextSize = 16, Radius = 7,
+		LayoutOrder = 2, OnClick = function() self:SetMinimized(not self.minimized) end,
+	})
+	self.closeBtn = self:Button({
+		Parent = right, Text = "x", Size = UDim2.fromOffset(24, 24), TextSize = 13, Radius = 7,
+		Kind = "danger", LayoutOrder = 3, OnClick = function() lib:Destroy() end,
+	})
+
+	-- body ----------------------------------------------------------------------
+	local body = self:Frame({ Name = "Body", Position = UDim2.fromOffset(0, TOP), Size = UDim2.new(1, 0, 1, -TOP), BackgroundTransparency = 1, Parent = main })
+	self.body = body
+
+	-- sidebar -------------------------------------------------------------------
+	local side = self:Frame({ Position = UDim2.fromOffset(GAP, GAP), Size = UDim2.new(0, SIDE, 1, -GAP * 2), Parent = body }, { BackgroundColor3 = "panel" })
+	self:Corner(side, 10)
+	self:Stroke(side, "border", 1)
+	local sideIn = self:Frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = side })
+	self:Pad(sideIn, 8, 8, 8, 8)
+
+	-- home nav row
+	local homeRow = { hover = false, icons = {} }
+	homeRow.frame = self:Frame({ Size = UDim2.new(1, 0, 0, 32), Parent = sideIn }, { BackgroundColor3 = "panel" })
+	self:Corner(homeRow.frame, 8)
+	homeRow.bar = self:Frame({ Size = UDim2.fromOffset(3, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Parent = homeRow.frame }, { BackgroundColor3 = "accent" })
+	self:Corner(homeRow.bar, 2)
+	local ico = self:Frame({ Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(11, 9), BackgroundTransparency = 1, Parent = homeRow.frame })
+	for i = 0, 3 do
+		local sq = self:Frame({
+			Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset((i % 2) * 8, math.floor(i / 2) * 8), Parent = ico,
+		}, { BackgroundColor3 = "textDim" })
+		self:Corner(sq, 2)
+		homeRow.icons[#homeRow.icons + 1] = sq
+	end
+	homeRow.title = self:Label({
+		Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -38, 1, 0), Text = "Home", Font = F.Med, TextSize = 12, Parent = homeRow.frame,
+	}, { TextColor3 = "textDim" })
+	self:Hit(homeRow.frame, {
+		Click = function() lib:_selectGame(nil) end,
+		Enter = function()
+			homeRow.hover = true
+			self:SetRowState(homeRow, lib._selectedId == nil, true)
+		end,
+		Leave = function()
+			homeRow.hover = false
+			self:SetRowState(homeRow, lib._selectedId == nil, false)
+		end,
+	})
+	self.homeRow = homeRow
+
+	-- search
+	local sbox = self:Frame({ Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 0, 30), Parent = sideIn }, { BackgroundColor3 = "panel2" })
+	self:Corner(sbox, 8)
+	local sStroke = self:Stroke(sbox, "border", 1)
+	local tb = self:Make("TextBox", {
+		Size = UDim2.new(1, -20, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Text = "", PlaceholderText = "Search games", ClearTextOnFocus = false,
+		Font = F.Med, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, Parent = sbox,
+	}, { TextColor3 = "text", PlaceholderColor3 = "muted" })
+	self.search = tb
+	tb.Focused:Connect(function()
+		self:Retoken(sStroke, "Color", "accent", TI_FAST)
+	end)
+	tb.FocusLost:Connect(function()
+		self:Retoken(sStroke, "Color", "border", TI_FAST)
+	end)
+	tb:GetPropertyChangedSignal("Text"):Connect(function()
+		lib._query = tb.Text
+		lib:_rebuildFilter()
+		self.list.CanvasPosition = Vector2.new(0, 0)
+		self:RefreshList()
+	end)
+
+	-- games header
+	local gh = self:Frame({ Position = UDim2.fromOffset(0, 76), Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Parent = sideIn })
+	self:Label({ Size = UDim2.fromScale(1, 1), Text = "GAMES", TextSize = 10, Font = F.Semi, Parent = gh, TextXAlignment = Enum.TextXAlignment.Left }, { TextColor3 = "muted" })
+	self.countLbl = self:Label({
+		Size = UDim2.fromScale(1, 1), TextSize = 10, Font = F.Semi, TextXAlignment = Enum.TextXAlignment.Right, Parent = gh,
+	}, { TextColor3 = "muted" })
+
+	-- game list
+	self.list = self:Make("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, 96), Size = UDim2.new(1, 0, 1, -(96 + 30)),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, Parent = sideIn,
+	}, { ScrollBarImageColor3 = "muted" })
+	self:List(self.list, 4)
+	self:Pad(self.list, 0, 0, 4, 0)
+	self.emptyLbl = self:Label({
+		Position = UDim2.fromOffset(0, 112), Size = UDim2.new(1, 0, 0, 20), TextXAlignment = Enum.TextXAlignment.Center,
+		TextSize = 11, Font = F.Reg, Visible = false, Parent = sideIn,
+	}, { TextColor3 = "muted" })
+
+	-- status line
+	local status = self:Frame({ AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Parent = sideIn })
+	self:Frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, Parent = status }, { BackgroundColor3 = "border" })
+	self.statusDot = self:Frame({ Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 1), Parent = status }, { BackgroundColor3 = "muted" })
+	self:Corner(self.statusDot, 3)
+	self.statusLbl = self:Label({
+		Position = UDim2.fromOffset(18, 2), Size = UDim2.new(1, -18, 1, -2), TextSize = 10, Font = F.Reg,
+		TextTruncate = Enum.TextTruncate.AtEnd, Parent = status,
+	}, { TextColor3 = "textDim" })
+
+	-- content (pages fade when you switch) ---------------------------------------
+	self.content = self:Make("CanvasGroup", {
+		Position = UDim2.fromOffset(SIDE + GAP * 2, GAP), Size = UDim2.new(1, -(SIDE + GAP * 3), 1, -GAP * 2),
+		BackgroundTransparency = 1, BorderSizePixel = 0, Parent = body,
+	})
+	self:BuildHome(self.content)
+	self:BuildGamePage(self.content)
+
+	-- toasts: bottom-right of the screen, independent of the window --------------
+	self.toastBox = self:Frame({
+		AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16), Size = UDim2.new(0, 264, 1, -32),
+		BackgroundTransparency = 1, Parent = gui,
+	})
+	self:List(self.toastBox, 8, Enum.FillDirection.Vertical, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Bottom)
+
+	-- open button for touch devices (shown while the window is hidden) ---------------
+	self.fab = self:Make("TextButton", {
+		Size = UDim2.fromOffset(42, 42), Position = UDim2.new(0, 14, 0.5, -21), AutoButtonColor = false, BorderSizePixel = 0,
+		Font = F.Bold, TextSize = 16, Text = "U", Visible = false, Parent = gui,
+	}, { BackgroundColor3 = "accent", TextColor3 = "accentText" })
+	self:Corner(self.fab, 21)
+	self.fab.Activated:Connect(function()
+		self:SetVisible(true)
+	end)
+end
+
+function UI:BuildHome(content)
+	local lib = self.lib
+	local page = self:Make("ScrollingFrame", {
+		Name = "Home", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, Parent = content,
+	}, { ScrollBarImageColor3 = "muted" })
+	self:List(page, 10)
+	self:Pad(page, 0, 0, 8, 4)
+	local h = { page = page, stats = {} }
+	self.home = h
+
+	-- hero
+	local hero = self:Frame({
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = Color3.new(1, 1, 1), LayoutOrder = 1, Parent = page,
+	})
+	self:Corner(hero, 12)
+	self:Stroke(hero, "border", 1)
+	self:Gradient(hero, "accentDim", "panel", 25)
+	local hin = self:Frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Parent = hero })
+	self:Pad(hin, 18, 16, 18, 16)
+	self:List(hin, 6)
+	h.title = self:Label({
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = F.Bold, TextSize = 18,
+		TextWrapped = true, LayoutOrder = 1, Parent = hin,
+	})
+	h.sub = self:Label({
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = F.Reg, TextSize = 12,
+		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2, Parent = hin,
+	}, { TextColor3 = "textDim" })
+	self:Frame({ Size = UDim2.fromOffset(1, 4), BackgroundTransparency = 1, LayoutOrder = 3, Parent = hin })
+	h.btn = self:Button({
+		Parent = hin, Text = "", Size = UDim2.fromOffset(150, 30), Kind = "primary", LayoutOrder = 4,
+		OnClick = function() lib:_welcomeAction() end,
+	})
+
+	-- stat cards
+	local stats = self:Frame({ Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, LayoutOrder = 2, Parent = page })
+	self:Make("UIGridLayout", {
+		CellSize = UDim2.new(1 / 3, -6, 1, 0), CellPadding = UDim2.fromOffset(9, 0),
+		SortOrder = Enum.SortOrder.LayoutOrder, Parent = stats,
+	})
+	for i, name in ipairs({ "GAMES", "CURRENT", "VERSION" }) do
+		local card = self:Frame({ LayoutOrder = i, Parent = stats }, { BackgroundColor3 = "panel" })
+		self:Corner(card, 10)
+		self:Stroke(card, "border", 1)
+		self:Label({ Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 12), Text = name, Font = F.Semi, TextSize = 10, Parent = card }, { TextColor3 = "muted" })
+		h.stats[i] = self:Label({
+			Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -24, 0, 20), Font = F.Bold, TextSize = 14,
+			TextTruncate = Enum.TextTruncate.AtEnd, Parent = card,
+		})
+	end
+
+	-- detected game
+	self:SectionLabel(page, "THIS PLACE", 3)
+	local det = self:Frame({ Size = UDim2.new(1, 0, 0, 62), LayoutOrder = 4, Parent = page }, { BackgroundColor3 = "panel" })
+	self:Corner(det, 10)
+	self:Stroke(det, "border", 1)
+	h.detIcon = self:Icon(det, 36, UDim2.fromOffset(14, 13), 9, 15)
+	h.detTitle = self:Label({
+		Position = UDim2.fromOffset(60, 13), Size = UDim2.new(1, -(60 + 96), 0, 18), Font = F.Semi, TextSize = 13,
+		TextTruncate = Enum.TextTruncate.AtEnd, Parent = det,
+	})
+	h.detSub = self:Label({
+		Position = UDim2.fromOffset(60, 32), Size = UDim2.new(1, -(60 + 96), 0, 16), Font = F.Reg, TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd, Parent = det,
+	}, { TextColor3 = "textDim" })
+	h.detBtn = self:Button({
+		Parent = det, Text = "Open", Size = UDim2.fromOffset(72, 30), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -14, 0.5, 0), Kind = "primary",
+		OnClick = function()
+			if lib._matchedId then
+				lib:_selectGame(lib._matchedId)
+			end
+		end,
+	})
+
+	h.hint = self:Label({
+		Size = UDim2.new(1, 0, 0, 14), TextSize = 10, Font = F.Reg, LayoutOrder = 5, Parent = page,
+	}, { TextColor3 = "muted" })
+end
+
+function UI:BuildGamePage(content)
+	local lib = self.lib
+	local page = self:Make("ScrollingFrame", {
+		Name = "Game", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
+		ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, Parent = content,
+	}, { ScrollBarImageColor3 = "muted" })
+	self:List(page, 10)
+	self:Pad(page, 0, 0, 8, 4)
+	local p = { page = page }
+	self.gp = p
+
+	-- header card
+	local head = self:Frame({ Size = UDim2.new(1, 0, 0, 72), LayoutOrder = 1, Parent = page }, { BackgroundColor3 = "panel" })
+	self:Corner(head, 12)
+	self:Stroke(head, "border", 1)
+	p.icon = self:Icon(head, 44, UDim2.fromOffset(14, 14), 11, 18)
+	local textW = UDim2.new(1, -(72 + 98 + 8), 0, 20)
+	p.title = self:Label({ Position = UDim2.fromOffset(72, 14), Size = textW, Font = F.Bold, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd, Parent = head })
+	p.meta = self:Frame({ Position = UDim2.fromOffset(72, 38), Size = UDim2.new(1, -(72 + 98 + 8), 0, 18), BackgroundTransparency = 1, Parent = head })
+	self:List(p.meta, 8, Enum.FillDirection.Horizontal, nil, Enum.VerticalAlignment.Center)
+	p.verChip = self:Frame({ Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1, Parent = p.meta }, { BackgroundColor3 = "panel2" })
+	self:Corner(p.verChip, 9)
+	self:Pad(p.verChip, 8, 0, 8, 0)
+	p.verLbl = self:Label({ Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, TextSize = 10, Font = F.Med, Parent = p.verChip }, { TextColor3 = "textDim" })
+	p.live = self:Frame({ Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, LayoutOrder = 2, Parent = p.meta })
+	local liveDot = self:Frame({ Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Parent = p.live }, { BackgroundColor3 = "live" })
+	self:Corner(liveDot, 3)
+	self:Label({
+		Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X,
+		Text = "CURRENT GAME", TextSize = 10, Font = F.Semi, Parent = p.live,
+	}, { TextColor3 = "live" })
+	p.runBtn = self:Button({
+		Parent = head, Text = "Run", Size = UDim2.fromOffset(84, 32), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -14, 0.5, 0), Kind = "primary", TextSize = 13,
+		OnClick = function()
+			local g = lib._games[lib._selectedId]
+			if g then
+				lib:_runGame(g)
+			end
+		end,
+	})
+
+	-- about
+	self:SectionLabel(page, "ABOUT", 2)
+	p.desc = self:Label({
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = F.Reg, TextSize = 12,
+		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 3, Parent = page,
+	}, { TextColor3 = "textDim" })
+
+	-- features
+	local fh = self:Frame({ Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, LayoutOrder = 4, Parent = page })
+	self:Label({ Size = UDim2.fromScale(1, 1), Text = "FEATURES", TextSize = 10, Font = F.Semi, Parent = fh }, { TextColor3 = "muted" })
+	p.count = self:Label({ Size = UDim2.fromScale(1, 1), TextSize = 10, Font = F.Semi, TextXAlignment = Enum.TextXAlignment.Right, Parent = fh }, { TextColor3 = "muted" })
+	p.grid = self:Frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 5, Parent = page })
+	self:Make("UIGridLayout", {
+		CellSize = UDim2.new(0.5, -4, 0, 32), CellPadding = UDim2.fromOffset(8, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder, Parent = p.grid,
+	})
+	p.empty = self:Label({
+		Size = UDim2.new(1, 0, 0, 24), Text = "No features listed", TextSize = 12, Font = F.Reg, LayoutOrder = 6, Visible = false, Parent = page,
+	}, { TextColor3 = "muted" })
+end
+
+-- Input / window behaviour ---------------------------------------------------------------
+function UI:Bind()
+	local j = self.janitor
+	local lib = self.lib
+
+	j:Connect(UserInputService.InputBegan, function(input, processed)
+		if processed or self.dead then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == lib._toggleKey then
+			self:SetVisible(not self.visible)
+		end
+	end)
+
+	-- drag the window by its top bar (mouse and touch)
+	j:Connect(self.topBar.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local vp = viewportSize()
+			local p = self.main.Position
+			self.drag = {
+				start = input.Position,
+				cx = p.X.Scale * vp.X + p.X.Offset,
+				cy = p.Y.Scale * vp.Y + p.Y.Offset,
+			}
+		end
+	end)
+	j:Connect(UserInputService.InputChanged, function(input)
+		local d = self.drag
+		if not d or self.dead then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local vp = viewportSize()
+			local s = self.scale.Scale
+			local delta = input.Position - d.start
+			self.main.Position = UDim2.fromOffset(
+				clamp(d.cx + delta.X, 60, vp.X - 60),
+				clamp(d.cy + delta.Y, 24, vp.Y - 24)
+			)
+		end
+	end)
+	j:Connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			self.drag = nil
+		end
+	end)
+
+	local cam = Workspace.CurrentCamera
+	if cam then
+		j:Connect(cam:GetPropertyChangedSignal("ViewportSize"), function()
+			self:UpdateScale()
+		end)
+	end
+end
+
+-- shrink the window on small screens (phones / small viewports)
+function UI:UpdateScale()
+	local vp = viewportSize()
+	local s = clamp(math.min((vp.X - 24) / L.W, (vp.Y - 24) / L.H), 0.5, 1)
+	self.baseScale = s
+	if self.visible then
+		self.scale.Scale = s
+	end
+end
+
+function UI:SetVisible(b)
+	if self.dead or self.visible == b then
+		return
+	end
+	self.visible = b
+	local base = self.baseScale or 1
+	if b then
+		self.main.Visible = true
+		self.scale.Scale = base * 0.94
+		tween(self.main, TI_MED, { GroupTransparency = 0 })
+		tween(self.scale, TI_MED, { Scale = base })
+	else
+		tween(self.main, TI_FAST, { GroupTransparency = 1 })
+		tween(self.scale, TI_FAST, { Scale = base * 0.96 })
+		task.delay(0.16, function()
+			if not self.dead and not self.visible then
+				self.main.Visible = false
+			end
+		end)
+	end
+	self.fab.Visible = (not b) and UserInputService.TouchEnabled
+end
+
+function UI:Show()
+	self:SetVisible(true)
+end
+
+function UI:Open()
+	self:UpdateScale()
+	self.visible = false
+	self:SetVisible(true)
+end
+
+function UI:SetMinimized(b)
+	if self.minimized == b then
+		return
+	end
+	self.minimized = b
+	local d = (L.H - L.TOP) / 2 * self.scale.Scale
+	local p = self.main.Position
+	tween(self.main, TI_MED, {
+		Size = UDim2.fromOffset(L.W, b and L.TOP or L.H),
+		Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset + (b and -d or d)),
+	})
+	self.minBtn.inst.Text = b and "+" or "-"
+	if b then
+		task.delay(0.2, function()
+			if not self.dead and self.minimized then
+				self.body.Visible = false
+			end
+		end)
+	else
+		self.body.Visible = true
+	end
+end
+
+-- Toasts ------------------------------------------------------------------------------------
+function UI:PumpToasts()
+	local q = self.lib._toastQueue
+	while #q > 0 and self.toastActive < 4 do
+		self:ShowToast(table.remove(q, 1))
+	end
+end
+
+function UI:ShowToast(item)
+	self.toastActive = self.toastActive + 1
+	self.toastSeq = self.toastSeq + 1
+	local holder = self:Frame({
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+		LayoutOrder = self.toastSeq, Parent = self.toastBox,
+	})
+	local toast = self:Make("CanvasGroup", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Position = UDim2.fromOffset(40, 0),
+		GroupTransparency = 1, BorderSizePixel = 0, Parent = holder,
+	}, { BackgroundColor3 = "panel2" })
+	self:Corner(toast, 10)
+	self:Stroke(toast, "border", 1)
+	self:Frame({ Size = UDim2.new(0, 3, 1, 0), Parent = toast }, { BackgroundColor3 = item.token or "accent" })
+	local inner = self:Frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Parent = toast })
+	self:Pad(inner, 16, 10, 12, 10)
+	self:List(inner, 3)
+	self:Label({
+		Size = UDim2.new(1, 0, 0, 16), Text = item.title, Font = F.Semi, TextSize = 12,
+		TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = 1, Parent = inner,
+	})
+	if item.message ~= "" then
+		self:Label({
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = item.message, Font = F.Reg, TextSize = 11,
+			TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2, Parent = inner,
+		}, { TextColor3 = "textDim" })
+	end
+
+	local done = false
+	local function dismiss()
+		if done then
+			return
+		end
+		done = true
+		tween(toast, TI_FAST, { GroupTransparency = 1, Position = UDim2.fromOffset(40, 0) })
+		task.delay(0.18, function()
+			holder:Destroy()
+		end)
+		self.toastActive = math.max(0, self.toastActive - 1)
+		if not self.dead then
+			self:PumpToasts()
+		end
+	end
+	self:Hit(toast, { Click = dismiss })
+	tween(toast, TI_MED, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) })
+	task.delay(item.duration, function()
+		if not self.dead then
+			dismiss()
+		end
+	end)
+end
+
+-- Refresh (data -> instances) ------------------------------------------------------------------
+function UI:RefreshHeader()
+	local lib = self.lib
+	local initial = (lib._title:match("%w") or "U"):upper()
+	self.logoLbl.Text = initial
+	self.fab.Text = initial
+	self.titleLbl.Text = lib._title
+	self.subLbl.Text = lib._subtitle
+	self.subLbl.Visible = lib._subtitle ~= ""
+	self.verLbl.Text = "v" .. cleanVersion(lib._version)
+end
+
+function UI:CreateRow(g)
+	local lib = self.lib
+	local row = { id = g.Id, hover = false }
+	row.frame = self:Frame({ Name = "Row", Size = UDim2.new(1, 0, 0, 40), Visible = false, Parent = self.list }, { BackgroundColor3 = "panel" })
+	self:Corner(row.frame, 8)
+	row.bar = self:Frame({
+		Size = UDim2.fromOffset(3, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Parent = row.frame,
+	}, { BackgroundColor3 = "accent" })
+	self:Corner(row.bar, 2)
+	row.icon = self:Icon(row.frame, 28, UDim2.fromOffset(10, 6), 7, 12)
+	row.title = self:Label({
+		Position = UDim2.fromOffset(46, 5), Size = UDim2.new(1, -(46 + 24), 0, 16), Font = F.Med, TextSize = 12,
+		TextTruncate = Enum.TextTruncate.AtEnd, Parent = row.frame,
+	}, { TextColor3 = "textDim" })
+	row.sub = self:Label({
+		Position = UDim2.fromOffset(46, 21), Size = UDim2.new(1, -(46 + 24), 0, 13), Font = F.Reg, TextSize = 10,
+		TextTruncate = Enum.TextTruncate.AtEnd, Parent = row.frame,
+	}, { TextColor3 = "muted" })
+	row.dot = self:Frame({
+		Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+		Visible = false, Parent = row.frame,
+	}, { BackgroundColor3 = "live" })
+	self:Corner(row.dot, 3)
+	self:Hit(row.frame, {
+		Click = function() lib:_selectGame(g.Id) end,
+		Enter = function()
+			row.hover = true
+			self:SetRowState(row, lib._selectedId == g.Id, true)
+		end,
+		Leave = function()
+			row.hover = false
+			self:SetRowState(row, lib._selectedId == g.Id, false)
+		end,
+	})
+	self.items[g.Id] = row
+	return row
+end
+
+function UI:RefreshList()
+	local lib = self.lib
+	local index = {}
+	for i, id in ipairs(lib._filtered) do
+		index[id] = i
+	end
+	for _, id in ipairs(lib._order) do
+		local g = lib._games[id]
+		local row = self.items[id] or self:CreateRow(g)
+		local idx = index[id]
+		row.frame.Visible = idx ~= nil
+		row.frame.LayoutOrder = idx or 0
+		if idx then
+			local live = lib._matchedId == id
+			row.title.Text = g.Title
+			row.sub.Text = live and "Current game" or (g.Description ~= "" and g.Description or "No description")
+			self:Retoken(row.sub, "TextColor3", live and "live" or "muted")
+			row.dot.Visible = live
+			self:ApplyIcon(row.icon, g)
+			self:SetRowState(row, lib._selectedId == id, row.hover)
+		end
+	end
+	self.countLbl.Text = (#lib._order == #lib._filtered) and tostring(#lib._filtered) or (#lib._filtered .. "/" .. #lib._order)
+	if #lib._filtered == 0 then
+		self.emptyLbl.Text = #lib._order == 0 and "No games registered" or "No results"
+		self.emptyLbl.Visible = true
+	else
+		self.emptyLbl.Visible = false
+	end
+end
+
+function UI:RefreshWelcome()
+	local lib = self.lib
+	local w, h = lib._welcome, self.home
+	h.title.Text = w.Title or ("Welcome to " .. titleCase(lib._title))
+	h.sub.Text = w.Subtitle or "Select a game from the library to explore its information and available features."
+	local b = w.Button
+	h.btn.inst.Visible = b ~= nil
+	if b then
+		h.btn:SetText(b.Text)
+		h.btn.inst.Size = UDim2.fromOffset(clamp(ulen(b.Text) * 8 + 40, 96, 240), 30)
+	end
+	local m = lib._matchedId and lib._games[lib._matchedId]
+	h.stats[1].Text = tostring(#lib._order)
+	h.stats[2].Text = m and m.Title or "None"
+	self:Retoken(h.stats[2], "TextColor3", m and "live" or "muted")
+	h.stats[3].Text = cleanVersion(lib._version)
+	if m then
+		h.detTitle.Text = m.Title
+		h.detSub.Text = "Detected in this place" .. (m.Version and ("  -  v" .. cleanVersion(m.Version)) or "")
+		h.detBtn.inst.Visible = true
+		self:ApplyIcon(h.detIcon, m)
+	else
+		h.detTitle.Text = "No supported game detected"
+		h.detSub.Text = "Pick a game from the list on the left"
+		h.detBtn.inst.Visible = false
+		self:ApplyIcon(h.detIcon, { _initial = "?" })
+	end
+	h.hint.Text = "[" .. lib._toggleKey.Name .. "] show / hide   -   drag the top bar to move"
 end
 
 function UI:RefreshGame(g)
-	local lib, r = self.lib, self.r
-	self.gameInitial:SetText(g._initial)
-	self:ApplyThumb(self.gameImg, self.gameInitial, g)
-	r:FitLabel(self.gameTitle, g.Title, self.gameTitlePx)
-
-	-- the second line only exists when there is something to put on it; otherwise
-	-- the title is centred against the icon so no empty gap is left under it
+	local lib, p = self.lib, self.gp
 	local live = lib._matchedId == g.Id
-	local hasInfo = live or g.Version ~= nil
-	local tx = self.gameTextX
-	self.gameTitle:Move(tx, hasInfo and self.gameStackY or r:CenterY(self.gameTop, self.bannerH, 17))
-	self.gameLiveDot:Show(live)
-	self.gameLiveLbl:Show(live)
-	local infoX = live and (tx + 14 + self.liveW + 14) or tx
-	self.gameInfo:Move(infoX, self.gameInfoY)
-	local infoPx = (tx + self.gameTitlePx) - infoX
-	self.gameInfo:SetText(g.Version and fit("v" .. cleanVersion(g.Version), r:Capacity(infoPx, 10)) or "")
+	p.title.Text = g.Title
+	self:ApplyIcon(p.icon, g)
+	p.verChip.Visible = g.Version ~= nil
+	p.verLbl.Text = g.Version and ("v" .. cleanVersion(g.Version)) or ""
+	p.live.Visible = live
+	local hasMeta = live or g.Version ~= nil
+	p.meta.Visible = hasMeta
+	p.title.Position = UDim2.fromOffset(72, hasMeta and 14 or 26)
+	p.runBtn:SetEnabled(lib:_hasScript(g))
+	p.desc.Text = (g.Description ~= "") and g.Description or "No description provided."
+	p.count.Text = tostring(#g.Features)
+	p.empty.Visible = #g.Features == 0
 
-	self.runBtn:SetEnabled(lib:_hasScript(g))
-	local desc = (g.Description and g.Description ~= "") and g.Description or "No description provided."
-	local lines = wrapText(desc, self.descChars, #self.descLines)
-	for i, node in ipairs(self.descLines) do
-		node:SetText(lines[i] or "")
-	end
-	self:PlacePill(self.featCountBg, self.featCountLbl, self.featCountRight, self.featCountY, 18, tostring(#g.Features))
-end
-
-function UI:RefreshFeatures()
-	local lib = self.lib
-	local g = lib._games[lib._selectedId]
-	if not g then
-		return
-	end
-	local list = g.Features
-	local n = #self.featSlots
-	self.featOffset = clamp(self.featOffset, 0, math.max(0, #list - n))
-	for i, slot in ipairs(self.featSlots) do
-		local f = list[self.featOffset + i]
-		local on = f ~= nil
-		slot.bg:Show(on)
-		slot.dot:Show(on)
-		slot.label:Show(on)
-		if on then
-			slot.label:SetText(fit(f, self.featChars))
+	if self.featFor ~= g.Id then
+		self.featFor = g.Id
+		for _, c in ipairs(p.grid:GetChildren()) do
+			if c:IsA("Frame") then
+				c:Destroy()
+			end
+		end
+		for i, f in ipairs(g.Features) do
+			local chip = self:Frame({ LayoutOrder = i, Parent = p.grid }, { BackgroundColor3 = "panel" })
+			self:Corner(chip, 8)
+			self:Stroke(chip, "border", 1)
+			local dot = self:Frame({ Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 12, 0.5, 0), Parent = chip }, { BackgroundColor3 = "accent" })
+			self:Corner(dot, 3)
+			self:Label({
+				Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -36, 1, 0), Text = f, Font = F.Med, TextSize = 12,
+				TextTruncate = Enum.TextTruncate.AtEnd, Parent = chip,
+			})
 		end
 	end
-	updateScrollbar(self.featTrack, self.featThumb, self.featListTop, self.featListH - 4, self.featOffset, #list, n)
-	if #list == 0 then
-		self.featEmpty:SetText("No features listed")
-		self.featEmpty:Show(true)
-	else
-		self.featEmpty:Show(false)
-	end
+end
+
+function UI:RefreshStatus()
+	local lib = self.lib
+	local m = lib._matchedId and lib._games[lib._matchedId]
+	self:Retoken(self.statusDot, "BackgroundColor3", m and "live" or "muted")
+	self.statusLbl.Text = m and ("Detected: " .. m.Title) or "No supported game here"
 end
 
 function UI:RefreshContent()
 	local lib = self.lib
 	local g = lib._games[lib._selectedId]
-	self.r:SetGroupHidden(self.groups.welcome, g ~= nil)
-	self.r:SetGroupHidden(self.groups.game, g == nil)
-	self.btnHome:Show(g ~= nil)
+	local key = g and g.Id or false
+	self.home.page.Visible = g == nil
+	self.gp.page.Visible = g ~= nil
+	if self.shownPage ~= key then
+		self.shownPage = key
+		self.content.GroupTransparency = 0.65
+		tween(self.content, TI_MED, { GroupTransparency = 0 })
+		self.home.page.CanvasPosition = Vector2.new(0, 0)
+		self.gp.page.CanvasPosition = Vector2.new(0, 0)
+	end
+	self:RefreshWelcome()
 	if g then
 		self:RefreshGame(g)
-		self:RefreshFeatures()
-		for _, slot in ipairs(self.slots) do
-			self:RefreshSlotVisual(slot)
-		end
-	else
-		self:RefreshWelcome()
 	end
-	self:RefreshFooter()
-	self:ReHover()
+	self:SetRowState(self.homeRow, g == nil, self.homeRow.hover)
+	self:RefreshStatus()
 end
 
 function UI:RefreshAll()
 	self:RefreshHeader()
-	self:RefreshSearch()
 	self:RefreshList()
 	self:RefreshContent()
-end
-
-function UI:ApplyTheme()
-	self.r:ApplyTheme(self.lib._theme)
 end
 
 function UI:Destroy()
 	if self.dead then
 		return
 	end
-	self:SetFocus(false)
 	self.dead = true
-	self.tipToken = self.tipToken + 1
-	self.filterToken = self.filterToken + 1
-	self.janitor:Cleanup() -- also unbinds the wheel sink
-	self.r:Destroy()
-	self.regions = {}
+	self.janitor:Cleanup()
+	if self.gui then
+		pcall(function()
+			self.gui:Destroy()
+		end)
+	end
 end
 
 ----------------------------------------------------------------------
--- 6. LIBRARY: REGISTRY, LIFECYCLE, PUBLIC API
+-- 5. LIBRARY: REGISTRY, LIFECYCLE, PUBLIC API
 ----------------------------------------------------------------------
 
 local Library = {}
@@ -2017,12 +1370,15 @@ local UniversalLibrary = {}
 UniversalLibrary.Version = LIB_VERSION
 
 function UniversalLibrary.GetCapabilities()
-	return shallowCopy(getCapabilities())
+	return {
+		Instances = true,
+		GetHui = type(gethui) == "function",
+		FileIcons = hasFileApi(),
+		GetEnv = getEnvTable() ~= nil,
+	}
 end
 
--- internal helpers ---------------------------------------------------------
--- Console-only diagnostics (no on-screen log). Consecutive duplicates are dropped
--- so a failing callback cannot flood the output.
+-- Console-only diagnostics. Consecutive duplicates are dropped so a failing callback cannot flood the output.
 function Library:_log(level, msg)
 	msg = (tostring(msg):gsub("%s+", " "))
 	local key = level .. ":" .. msg
@@ -2089,7 +1445,6 @@ function Library:_computeMatch()
 	end
 end
 
--- validation ---------------------------------------------------------------
 local function normaliseFeature(def)
 	if type(def) == "table" then
 		def = def.Title
@@ -2120,7 +1475,6 @@ local function normalisePlaceIds(v)
 	return out
 end
 
--- public API -----------------------------------------------------------------
 function UniversalLibrary.new(config)
 	if config ~= nil and type(config) ~= "table" then
 		error(LOG_TAG .. " new: config must be a table", 2)
@@ -2128,7 +1482,7 @@ function UniversalLibrary.new(config)
 	config = config or {}
 	local self = setmetatable({}, Library)
 	self._title = isString(config.Title) and config.Title or "UNIVERSAL"
-	self._subtitle = isString(config.Subtitle) and config.Subtitle or "GAME SCRIPT LIBRARY"
+	self._subtitle = type(config.Subtitle) == "string" and config.Subtitle or "Game script library"
 	self._version = config.Version ~= nil and tostring(config.Version) or LIB_VERSION
 	self._strict = config.Strict ~= false
 	self._debug = config.Debug == true
@@ -2140,7 +1494,6 @@ function UniversalLibrary.new(config)
 	self._games, self._order, self._filtered = {}, {}, {}
 	self._selectedId, self._matchedId = nil, nil
 	self._query = ""
-	self._logs = {}
 	self._toastQueue = {}
 	self._themeName, self._themeOverrides = "Nebula", {}
 	self._theme = resolveTheme("Nebula", {})
@@ -2253,6 +1606,21 @@ function Library:SetTheme(config)
 	return self
 end
 
+-- Icon may be a short text/emoji (shown as the tile letter) or an image: "rbxassetid://123", "rbxthumb://...", or a bare asset id.
+local function iconImage(icon)
+	if icon == nil then
+		return nil
+	end
+	icon = trim(icon)
+	if icon:match("^rbxassetid://") or icon:match("^rbxthumb://") or icon:match("^rbxasset://") then
+		return icon
+	end
+	if icon:match("^%d%d%d+$") then
+		return "rbxassetid://" .. icon
+	end
+	return nil
+end
+
 function Library:AddGame(config)
 	if type(config) ~= "table" then
 		return self:_fail("AddGame", "config must be a table")
@@ -2292,8 +1660,7 @@ function Library:AddGame(config)
 		features[#features + 1] = f
 	end
 
-	-- internal key only (never shown): slug of the title, made unique so two
-	-- entries with the same title can coexist
+	-- internal key only (never shown): slug of the title, made unique
 	local base = slugify(title)
 	if base == "" then
 		base = "game"
@@ -2311,7 +1678,8 @@ function Library:AddGame(config)
 	g.Version = config.Version ~= nil and tostring(config.Version) or nil
 	g.Features = features
 	local icon = config.Icon and trim(config.Icon) or ""
-	g._initial = (ulen(icon) > 0 and ulen(icon) <= 3) and icon
+	g._iconImage = iconImage(config.Icon)
+	g._initial = (not g._iconImage and ulen(icon) > 0 and ulen(icon) <= 3) and icon
 		or (title:match("%w") or "?"):upper()
 	g._search = (title .. " " .. g.Description):lower()
 	local thumbId = tonumber(config.IconPlaceId) or (placeIds and placeIds[1])
@@ -2351,7 +1719,7 @@ function Library:Notify(config)
 	return true
 end
 
--- selecting and running ---------------------------------------------------------
+-- selecting and running ---------------------------------------------------------------
 local function resolveRunner(g)
 	if type(g.Run) == "function" then
 		return g.Run
@@ -2389,9 +1757,6 @@ function Library:_selectGame(id)
 		return true
 	end
 	self._selectedId = id
-	if self._ui and not self._ui.dead then
-		self._ui.featOffset = 0
-	end
 	self:_refresh("List", "Content")
 	if g and type(g.Callback) == "function" then
 		task.spawn(function()
@@ -2404,8 +1769,7 @@ function Library:_selectGame(id)
 	return true
 end
 
--- RUN: close the whole UI first, then run the attached script. Nothing from the
--- loader stays alive while the script runs.
+-- RUN: close the whole UI first, then run the attached script. Nothing from the loader stays alive while it runs.
 function Library:_runGame(g)
 	local runner = resolveRunner(g)
 	if not runner then
@@ -2422,31 +1786,13 @@ function Library:_runGame(g)
 	end)
 end
 
--- init / destroy ------------------------------------------------------------------
 function Library:Init()
 	if self._ui and not self._ui.dead then
 		self._ui:Show()
 		return true
 	end
-	local caps = getCapabilities()
-	if not (caps.Drawing and caps.Square and caps.Text) then
-		local missing = {}
-		if not caps.Drawing then
-			missing[#missing + 1] = "Drawing library"
-		end
-		if not caps.Square then
-			missing[#missing + 1] = "Drawing.new(\"Square\")"
-		end
-		if not caps.Text then
-			missing[#missing + 1] = "Drawing.new(\"Text\")"
-		end
-		local msg = "Unsupported environment, missing: " .. table.concat(missing, ", ")
-			.. ". The Drawing API is executor-specific and is not available in standard Roblox scripts."
-		self:_log("error", msg)
-		return false, msg
-	end
 
-	-- remove a previous instance first so its input bindings cannot linger
+	-- remove a previous instance first so nothing lingers
 	local env = getEnvTable()
 	if env and self._singleInstance then
 		local prev = env.__UniversalLibraryInstance
@@ -2456,7 +1802,7 @@ function Library:Init()
 		env.__UniversalLibraryInstance = nil
 	end
 
-	local ui = UI.new(self, caps)
+	local ui = UI.new(self)
 	local ok, err = pcall(function()
 		ui:Build()
 		ui:Bind()
@@ -2468,12 +1814,13 @@ function Library:Init()
 	end
 	self._ui = ui
 	if env and self._singleInstance then
-		env.__UniversalLibraryInstance = self -- only registered once the UI really exists
+		env.__UniversalLibraryInstance = self
 	end
 	self:_computeMatch()
 	self:_rebuildFilter()
 	ui:RefreshAll()
-	self:_log("ok", "Initialised v" .. cleanVersion(self._version))
+	ui:Open()
+	self:_log("ok", "Initialised v" .. cleanVersion(self._version) .. " (" .. tostring(ui.parentName) .. ")")
 	if self._autoSelect and self._matchedId then
 		self:_selectGame(self._matchedId)
 	end
